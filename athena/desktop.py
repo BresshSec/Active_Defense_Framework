@@ -1,0 +1,483 @@
+"""Athena Defense 2.3 desktop console."""
+from pathlib import Path
+import sqlite3
+
+from PySide6.QtCore import Qt, QThread, QUrl, QPropertyAnimation, QEasingCurve
+from PySide6.QtGui import QDesktopServices, QColor
+from PySide6.QtWidgets import (
+    QApplication, QMainWindow, QWidget, QLabel, QPushButton, QComboBox,
+    QLineEdit, QCheckBox, QProgressBar, QStackedWidget, QTableWidget,
+    QTableWidgetItem, QHeaderView, QAbstractItemView, QVBoxLayout,
+    QHBoxLayout, QFileDialog, QPlainTextEdit, QTabWidget, QGraphicsOpacityEffect,
+    QMessageBox,
+)
+from . import cases, doctor, history, console_data as model
+
+STYLE = """
+QWidget {background:#101622;color:#dce7fa;font:10pt 'DejaVu Sans'}
+#rail {background:#151f31;border-right:1px solid #273650}
+#rail QLabel {background:transparent}
+#brand {color:#81d9ff;font:bold 17pt 'DejaVu Sans';letter-spacing:3px}
+#heading {font:bold 20pt 'DejaVu Sans'}
+#hint {color:#9baecb;background:transparent}
+#caption {font:bold 11pt 'DejaVu Sans';background:transparent}
+#panel {background:#182337;border:1px solid #263851;border-radius:12px}
+#number {font:bold 22pt 'DejaVu Sans';background:transparent}
+QPushButton,QComboBox,QLineEdit {background:#1b2940;border:1px solid #31425e;border-radius:7px;padding:9px 13px}
+QPushButton:hover,QLineEdit:focus {border-color:#68caff}
+QPushButton:disabled {color:#7989a1}
+QPushButton#primary {background:#82d8ff;color:#0c1a31;font-weight:bold}
+QPushButton#nav {text-align:left;background:transparent;border:0;padding:13px;color:#aabedc}
+QPushButton#nav:checked,QPushButton#nav:hover {color:#8edfff;background:#233852}
+QTableWidget,QPlainTextEdit {background:#151f30;alternate-background-color:#192538;
+ border:1px solid #253754;border-radius:8px;selection-background-color:#27476b;selection-color:white}
+QHeaderView::section {background:#202f47;color:#adc2df;padding:9px;border:none;text-align:left}
+QTableWidget::item {padding:5px}
+QTabWidget::pane {border:0}
+QTabBar::tab {padding:10px 18px;color:#9eb1ce;background:#182337}
+QTabBar::tab:selected {color:#91dfff;border-bottom:2px solid #74d6ff}
+QProgressBar {background:#263654;border:0;border-radius:4px}
+QProgressBar::chunk {background:#71cfff;border-radius:4px}
+#drop {border:2px dashed #3e668b;background:#152337;color:#a7dbff;border-radius:14px;font:bold 14pt 'DejaVu Sans'}
+"""
+COLORS = {"DETECTED":"#ff8294", "REVIEW":"#f4c77c", "Incomplete":"#f4c77c",
+          "available":"#64dfc0", "Closed":"#64dfc0", "missing":"#ff8294"}
+
+
+def label(text, name="hint"):
+    obj = QLabel()
+    obj.setTextFormat(Qt.TextFormat.PlainText)
+    obj.setText(text)
+    obj.setObjectName(name)
+    return obj
+
+
+def button(text, fn, name=""):
+    obj = QPushButton(text)
+    obj.setObjectName(name)
+    obj.clicked.connect(lambda checked=False: fn())
+    return obj
+
+
+def row(parent, *items):
+    layout = QHBoxLayout()
+    parent.addLayout(layout)
+    for item in items:
+        if item is None:
+            layout.addStretch()
+        else:
+            layout.addWidget(item)
+    return layout
+
+
+def table(columns, stretch=0):
+    obj = QTableWidget(0,len(columns))
+    obj.setHorizontalHeaderLabels(columns)
+    obj.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+    obj.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+    obj.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+    obj.setAlternatingRowColors(True)
+    obj.setShowGrid(False)
+    obj.verticalHeader().hide()
+    obj.verticalHeader().setDefaultSectionSize(37)
+    header = obj.horizontalHeader()
+    header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+    header.setSectionResizeMode(stretch,QHeaderView.ResizeMode.Stretch)
+    return obj
+
+
+def fill(obj, rows):
+    obj.setRowCount(0)
+    obj.setRowCount(len(rows))
+    for i, values in enumerate(rows):
+        for j, value in enumerate(values):
+            cell = QTableWidgetItem(str(value))
+            if str(value) in COLORS:
+                cell.setForeground(QColor(COLORS[str(value)]))
+            obj.setItem(i,j,cell)
+
+
+class Scan(QThread):
+    def __init__(self, run_module, name, args):
+        super().__init__()
+        self.runner, self.module, self.args = run_module, name, args
+        self.output = []
+        self.failure = ""
+
+    def run(self):
+        try:
+            code = self.runner(self.module,self.args,self.output.append)
+            if code:
+                self.failure = f"Analysis failed (exit {code}). See terminal output."
+            elif not self.output:
+                self.failure = "No case produced. Check input."
+        except Exception as exc:
+            self.failure = str(exc)
+
+
+class Console(QMainWindow):
+    pages = ("Dashboard", "New analysis", "Cases", "Investigation", "IOC explorer", "System health")
+    columns = ("Case ID","Module","Verdict","Priority","Coverage","Status")
+
+    def __init__(self, runner, modules, root=None):
+        super().__init__()
+        self.root = root or cases.ROOT
+        self.runner, self.job, self.cid = runner, None, None
+        self.setWindowTitle("Athena Defense  /  Security operations")
+        self.setAcceptDrops(True)
+        self.resize(1190,760)
+        self.setMinimumSize(940,620)
+        self.setStyleSheet(STYLE)
+        shell = QWidget()
+        self.setCentralWidget(shell)
+        grid = QHBoxLayout(shell)
+        grid.setContentsMargins(0,0,0,0)
+        rail = QWidget()
+        rail.setObjectName("rail")
+        rail.setFixedWidth(190)
+        grid.addWidget(rail)
+        nav = QVBoxLayout(rail)
+        nav.setContentsMargins(16,28,16,20)
+        nav.addWidget(label("ATHENA","brand"))
+        nav.addWidget(label("Defense   /   2.3"))
+        nav.addSpacing(32)
+        self.buttons = []
+        for i, name in enumerate(self.pages):
+            btn = button(name, lambda i=i: self.go(i), "nav")
+            btn.setCheckable(True)
+            nav.addWidget(btn)
+            self.buttons.append(btn)
+        nav.addStretch()
+        nav.addWidget(label("LOCAL WORKSPACE"))
+        nav.addWidget(label("Static analysis"))
+        main = QVBoxLayout()
+        main.setContentsMargins(22,22,28,18)
+        main.setSpacing(15)
+        grid.addLayout(main,1)
+        self.title = label("","heading")
+        row(main,self.title,None,button("Refresh",self.reload_page),button("+  New analysis",lambda:self.go(1),"primary"))
+        self.stack = QStackedWidget()
+        main.addWidget(self.stack,1)
+        self.effect = QGraphicsOpacityEffect(self.stack)
+        self.stack.setGraphicsEffect(self.effect)
+        self.fade = QPropertyAnimation(self.effect,b"opacity",self)
+        self.fade.setDuration(145)
+        self.fade.setStartValue(.65)
+        self.fade.setEndValue(1.0)
+        self.fade.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self.status = label("Ready")
+        self.progress = QProgressBar()
+        self.progress.setFixedHeight(5)
+        self.progress.setRange(0,0)
+        self.progress.hide()
+        main.addWidget(self.progress)
+        main.addWidget(self.status)
+        self.build_dashboard()
+        self.build_scan(modules)
+        self.build_cases()
+        self.build_detail()
+        layout = self.page()
+        self.host = QLineEdit()
+        self.host.setPlaceholderText("Filter observed hosts or SHA-256")
+        self.host.returnPressed.connect(self.refresh)
+        row(layout,self.host,button("Filter",self.refresh))
+        layout.addWidget(label("Double-click an indicator to see its cases. Shared values may be benign."))
+        self.iocs = table(("Kind","Indicator","Cases"),1)
+        self.iocs.cellDoubleClicked.connect(lambda i,j:self.find(self.iocs.item(i,1).text()))
+        layout.addWidget(self.iocs)
+        layout = self.page()
+        self.signatures = label("")
+        self.signatures.setWordWrap(True)
+        layout.addWidget(self.signatures)
+        self.tools = table(("Engine","Availability"))
+        layout.addWidget(self.tools)
+        self.go(0)
+
+    def page(self):
+        widget = QWidget()
+        self.stack.addWidget(widget)
+        layout = QVBoxLayout(widget)
+        layout.setContentsMargins(0,0,0,0)
+        layout.setSpacing(12)
+        return layout
+
+    def build_dashboard(self):
+        layout = self.page()
+        cards = row(layout)
+        self.metrics = []
+        for title, color in zip(("Indexed cases","Detections","Incomplete","Open work"),
+                                ("#89d9ff","#ff8294","#f4c77c","#70dbbd")):
+            card = QWidget()
+            card.setObjectName("panel")
+            box = QVBoxLayout(card)
+            box.setContentsMargins(16,12,16,12)
+            box.addWidget(label(title))
+            number = label("0","number")
+            number.setStyleSheet("color:"+color)
+            self.metrics.append(number)
+            box.addWidget(number)
+            cards.addWidget(card,1)
+        layout.addWidget(label("Analysis volume by module","caption"))
+        self.bars = row(layout)
+        layout.addWidget(label("Recent investigations","caption"))
+        self.recent = table(self.columns)
+        self.recent.cellDoubleClicked.connect(lambda i,j:self.open_case(self.recent.item(i,0).text()))
+        layout.addWidget(self.recent,1)
+        layout.addWidget(label("Double-click a row to inspect evidence. Priority is a heuristic, not a probability."))
+
+    def build_scan(self, modules):
+        layout = self.page()
+        self.module, self.profile = QComboBox(),QComboBox()
+        self.module.addItems(list(modules))
+        self.module.setCurrentText("file")
+        self.profile.addItems(["quick","deep"])
+        self.recursive = QCheckBox("Recursive")
+        row(layout,label("Module"),self.module,None,label("Batch profile"),self.profile,self.recursive)
+        def update(name):
+            self.profile.setEnabled(name=="batch")
+            self.recursive.setEnabled(name=="batch")
+        self.module.currentTextChanged.connect(update)
+        update(self.module.currentText())
+        drop = label("Drop a file or folder here","drop")
+        drop.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(drop,1)
+        self.source = QLineEdit()
+        self.source.setPlaceholderText("Local path")
+        row(layout,self.source,button("Browse",self.browse))
+        layout.addWidget(label("Single files use all module checks. Batch Deep adds ClamAV and format checks."))
+        self.start = button("Run analysis",self.scan,"primary")
+        row(layout,label("Review the selected module before running."),None,self.start)
+
+    def build_cases(self):
+        layout = self.page()
+        self.query = QLineEdit()
+        self.query.setPlaceholderText("Case ID, module, verdict, exact host or SHA-256")
+        self.query.returnPressed.connect(self.refresh)
+        self.filter = QComboBox()
+        self.filter.addItems(["All statuses",*model.STATES])
+        self.filter.currentIndexChanged.connect(lambda _:self.refresh())
+        row(layout,self.query,self.filter,button("Search",self.refresh))
+        self.listing = table(self.columns)
+        self.listing.cellDoubleClicked.connect(lambda i,j:self.open_case(self.listing.item(i,0).text()))
+        layout.addWidget(self.listing)
+        layout.addWidget(label("Latest 200 matches. Double-click to investigate."))
+
+    def build_detail(self):
+        layout = self.page()
+        self.case_title = label("Select a case from the dashboard.","caption")
+        layout.addWidget(self.case_title)
+        self.tabs = QTabWidget()
+        self.details = []
+        for name in ("Overview","Evidence","Timeline"):
+            text = QPlainTextEdit()
+            text.setReadOnly(True)
+            self.tabs.addTab(text,name)
+            self.details.append(text)
+        self.note = QPlainTextEdit()
+        self.note.setPlaceholderText("Local analyst notes (4000 characters max)")
+        self.tabs.addTab(self.note,"Notes")
+        self.note.textChanged.connect(self.mark_dirty)
+        layout.addWidget(self.tabs)
+        self.state = QComboBox()
+        self.state.addItems(list(model.STATES))
+        self.state.currentTextChanged.connect(self.mark_dirty)
+        self.dirty = False
+        self.save_btn = button("Save review",self.save,"primary")
+        self.pdf_btn = button("Open PDF",self.pdf)
+        row(layout,self.state,self.save_btn,None,self.pdf_btn)
+        self.reset_detail()
+
+    def mark_dirty(self,*args):
+        self.dirty = bool(self.cid)
+
+    def reset_detail(self):
+        self.cid = None
+        self.dirty = False
+        self.case_title.setText("Select a case from the dashboard.")
+        for view in self.details:
+            view.clear()
+        self.note.clear()
+        for obj in (self.note,self.state,self.save_btn,self.pdf_btn):
+            obj.setEnabled(False)
+
+    def confirm(self):
+        return not self.dirty or QMessageBox.question(self,"Unsaved review",
+            "Discard unsaved status and notes?") == QMessageBox.StandardButton.Yes
+
+    def go(self,index):
+        for i,btn in enumerate(self.buttons):
+            btn.setChecked(i==index)
+        self.title.setText(self.pages[index])
+        self.stack.setCurrentIndex(index)
+        self.fade.stop()
+        self.fade.start()
+        self.refresh()
+
+    def reload_page(self):
+        if self.stack.currentIndex() == 3 and self.cid:
+            self.open_case(self.cid)
+        else:
+            self.refresh()
+
+    def refresh(self):
+        try:
+            index = self.stack.currentIndex()
+            if index == 0:
+                metrics, counts = model.dashboard(self.root)
+                for obj, value in zip(self.metrics,metrics):
+                    obj.setText(str(value))
+                while self.bars.count():
+                    self.bars.takeAt(0).widget().deleteLater()
+                if not counts:
+                    self.bars.addWidget(label("No indexed cases yet. Start an analysis or run Athenadef history --reindex."))
+                for name, count in counts:
+                    card = QWidget()
+                    box = QVBoxLayout(card)
+                    box.setContentsMargins(0,4,8,10)
+                    box.addWidget(label(f"{name.upper()}   {count}"))
+                    bar = QProgressBar()
+                    bar.setTextVisible(False)
+                    bar.setFixedHeight(8)
+                    bar.setRange(0,counts[0][1])
+                    bar.setValue(count)
+                    box.addWidget(bar)
+                    self.bars.addWidget(card,1)
+                self.populate(self.recent,model.records(self.root,limit=12))
+            elif index == 2:
+                status = self.filter.currentText() if self.filter.currentIndex() else ""
+                self.populate(self.listing,model.records(self.root,self.query.text(),status))
+            elif index == 4:
+                fill(self.iocs,model.indicators(self.root,self.host.text()))
+            elif index == 5:
+                rows, msg = doctor.inspect()
+                self.signatures.setText("ClamAV  /  "+msg)
+                fill(self.tools,rows)
+        except (sqlite3.Error,OSError,ValueError) as exc:
+            self.status.setText(str(exc))
+
+    def populate(self,widget,items):
+        fill(widget,[(cid,name.upper(),verdict,str(score)+"/100","Complete" if done else "Incomplete",state)
+                     for cid,name,verdict,score,done,state in items])
+
+    def find(self,value):
+        self.query.setText(value)
+        self.filter.setCurrentIndex(0)
+        self.go(2)
+
+    def open_case(self,cid):
+        if not self.confirm():
+            return
+        self.reset_detail()
+        self.go(3)
+        try:
+            meta,data,pdf = model.evidence(self.root,cid)
+            state,note,updated = model.review(self.root,cid)
+            links = history.related(self.root,cid)
+            summary = [data["file"],"",*data["observations"],"","Related cases"]
+            summary.extend(f"{other}    {n} shared" for other,n in links)
+            if not links:
+                summary.append("No shared indicators")
+            summary.extend(["","Observed indicators"])
+            summary.extend(f"{k}    {v}" for k,v in data.get("indicators",[])[:200])
+            self.details[0].setPlainText("\n".join(summary))
+            blocks = []
+            for name, check in list(data["checks"].items())[:100]:
+                blocks.append(f"{name}   /   {check['status']}\n{check['output'][:5000]}")
+            self.details[1].setPlainText("Preview: first 100 checks, 5000 characters each.\n\n"+"\n\n".join(blocks))
+            self.details[2].setPlainText("UTC\n\nStarted     "+meta["started_utc"]+
+                "\nFinished    "+meta["finished_utc"]+"\nLast review "+(updated or "Pending"))
+            self.case_title.setText(cid+"    /    "+meta["module"].upper()+"    /    Local hashes verified")
+            self.tabs.setCurrentIndex(0)
+            self.state.setCurrentText(state)
+            self.note.setPlainText(note)
+            self.cid = cid
+            for obj in (self.note,self.state,self.save_btn):
+                obj.setEnabled(True)
+            self.pdf_btn.setEnabled(bool(pdf))
+        except (OSError,ValueError,TypeError,KeyError,AttributeError,sqlite3.Error) as exc:
+            self.reset_detail()
+            self.details[0].setPlainText(str(exc))
+            self.tabs.setCurrentIndex(0)
+
+    def save(self):
+        try:
+            model.review(self.root,self.cid,(self.state.currentText(),self.note.toPlainText()))
+            self.dirty = False
+            self.open_case(self.cid)
+            self.status.setText("Review saved locally")
+        except (ValueError,OSError,sqlite3.Error) as exc:
+            self.status.setText(str(exc))
+
+    def pdf(self):
+        try:
+            _,_,path = model.evidence(self.root,self.cid)
+            if not path or not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
+                self.status.setText("PDF viewer unavailable")
+        except (ValueError,OSError,KeyError,TypeError) as exc:
+            self.status.setText(str(exc))
+
+    def browse(self):
+        if self.module.currentText()=="batch":
+            path = QFileDialog.getExistingDirectory(self,"Select folder")
+        else:
+            path,_ = QFileDialog.getOpenFileName(self,"Select file")
+        if path:
+            self.source.setText(path)
+            if self.module.currentText()=="file":
+                self.module.setCurrentText(model.suggest(Path(path)))
+
+    def dragEnterEvent(self,event):
+        urls = event.mimeData().urls()
+        if len(urls)==1 and urls[0].isLocalFile():
+            event.acceptProposedAction()
+
+    def dropEvent(self,event):
+        urls = event.mimeData().urls()
+        if len(urls)==1 and urls[0].isLocalFile():
+            path = Path(urls[0].toLocalFile())
+            self.source.setText(str(path))
+            self.module.setCurrentText(model.suggest(path))
+            self.go(1)
+            event.acceptProposedAction()
+
+    def scan(self):
+        if self.job is not None:
+            return
+        name = self.module.currentText()
+        try:
+            args = model.arguments(name,self.source.text(),self.profile.currentText(),self.recursive.isChecked())
+        except (ValueError,OSError) as exc:
+            self.status.setText(str(exc))
+            return
+        self.start.setEnabled(False)
+        self.progress.show()
+        self.status.setText("Running "+name.upper()+" …")
+        self.job = Scan(self.runner,name,args)
+        self.job.finished.connect(self.finished)
+        self.job.start()
+
+    def finished(self):
+        job,self.job = self.job,None
+        self.progress.hide()
+        self.start.setEnabled(True)
+        self.status.setText(job.failure or "Analysis finished")
+        if not job.failure:
+            self.open_case(job.output[0].parent.name)
+        job.deleteLater()
+
+    def closeEvent(self,event):
+        if self.job is not None:
+            self.status.setText("Wait for the running analysis before closing.")
+            event.ignore()
+        elif not self.confirm():
+            event.ignore()
+        else:
+            event.accept()
+
+
+def launch(run_module, modules):
+    app = QApplication.instance() or QApplication(["Athena Defense"])
+    app.setStyle("Fusion")
+    window = Console(run_module,modules)
+    window.show()
+    return app.exec()

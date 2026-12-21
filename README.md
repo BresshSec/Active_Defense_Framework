@@ -1,5 +1,30 @@
 # Athena Defense
 
+## Desktop 2.3 preview
+
+On Kali, run `bash install-kali.sh` after updating. For an existing 2.2 installation,
+`sudo apt install python3-pyside6.qtwidgets` is sufficient. Launch `Athenadef gui`.
+Use `Athenadef gui --qt` to require PySide6 or `Athenadef gui --classic` for Tk.
+A missing Qt import automatically selects Tk. A graphical session is required.
+
+- Dashboard counts successfully indexed cases. Open work includes all cases except Closed.
+  Detections and incomplete coverage can overlap. Bars are relative to the busiest module.
+- Drop one local file or folder, check the suggested module and press Run analysis.
+  Choose the module manually to override. Dropping does not start a scan.
+- Double-click a case to review local evidence. The console checks file hashes against the
+  local manifest, not an external signature. Custom output and reports above 64 MiB need
+  separate inspection. Exported PDFs open in the system viewer.
+- Cases shows the latest 200 matches. IOC explorer lists 300 matching indicators.
+  Double-click an indicator to find cases. Notes and status are kept locally in the
+  reviews table in index.sqlite3. Reindexing evidence retains notes, including notes
+  for cases no longer present. Back up the database separately. Notes are not encrypted
+  and only the latest revision is kept. Avoid copying sensitive content into notes.
+- Health lists binaries and local ClamAV database timestamps, not a functional engine test.
+
+Demo: scan examples/triage-demo.eml twice, open IOC explorer, double-click example.org,
+inspect a case and save an Investigating review. Run the Qt smoke test on Kali with
+`QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s tests -p test_console23.py -v`.
+
 ## Core 2.1 / 2.2 preview
 
 Update the feature branch with `git pull --ff-only` and rerun `bash install-kali.sh` on Kali.
@@ -59,7 +84,7 @@ Run tests from the checkout with `python3 -m unittest discover -s tests -v`.
 ## Desktop preview for Kali
 
 Run `bash install-kali.sh` from this checkout, then `Athenadef gui` from your desktop session.
-Existing installations pointing to this checkout only need `sudo apt install python3-tk xdg-utils`.
+The classic interface requires python3-tk and xdg-utils.
 The original CLI remains available via `Athenadef`.
 
 Choose a module, browse for a file (a directory for Batch), then select **Run analysis**.

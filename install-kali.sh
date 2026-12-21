@@ -20,7 +20,7 @@ packages=(
 echo 'Installing Athena Defense dependencies from Kali repositories...'
 sudo apt-get update
 sudo apt-get install -y "${packages[@]}"
-for optional in tesseract-ocr tesseract-ocr-ita tesseract-ocr-eng zbar-tools libemail-outlook-message-perl; do
+for optional in python3-pyside6.qtwidgets tesseract-ocr tesseract-ocr-ita tesseract-ocr-eng zbar-tools libemail-outlook-message-perl; do
   sudo apt-get install -y "$optional" || echo "Optional package unavailable: $optional"
 done
 if [[ "$(dpkg --print-architecture)" == amd64 || "$(dpkg --print-architecture)" == arm64 ]]; then
@@ -47,6 +47,6 @@ for command in python3 file pdfinfo pdfid qpdf clamscan pdftotext pdf-parser pdf
 done
 
 echo
-echo 'Installed. Run: Athenadef'
+echo 'Installed. Run: Athenadef gui (or Athenadef gui --classic)'
 echo 'ClamAV requires current signatures; check freshclam/service status before relying on its result.'
 

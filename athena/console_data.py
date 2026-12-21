@@ -1,0 +1,109 @@
+"""Read the local evidence index; keep analyst decisions separate from evidence."""
+from datetime import datetime, timezone
+import hashlib
+import json
+from pathlib import Path
+import re
+
+from . import history
+
+STATES = ("Open", "Investigating", "Closed")
+
+
+def prepare(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS reviews(
+        id TEXT PRIMARY KEY, state TEXT NOT NULL, note TEXT NOT NULL, updated TEXT NOT NULL)""")
+
+
+def dashboard(root):
+    with history.database(root) as db:
+        prepare(db)
+        metrics = db.execute("""SELECT count(*), coalesce(sum(verdict='DETECTED'),0),
+            coalesce(sum(complete=0),0), coalesce(sum(coalesce(state,'Open')!='Closed'),0)
+            FROM cases LEFT JOIN reviews USING(id)""").fetchone()
+        counts = db.execute("SELECT module,count(*) FROM cases GROUP BY module ORDER BY 2 DESC,1").fetchall()
+        return metrics, counts
+
+
+def records(root, query="", state="", limit=200):
+    query = query.strip().lower()
+    with history.database(root) as db:
+        prepare(db)
+        return db.execute("""SELECT id,module,verdict,score,complete,coalesce(state,'Open')
+            FROM cases LEFT JOIN reviews USING(id)
+            WHERE (?='' OR coalesce(state,'Open')=?)
+            AND (?='' OR instr(lower(id),?) OR lower(module)=? OR lower(verdict)=?
+            OR id IN (SELECT id FROM iocs WHERE value=?))
+            ORDER BY id DESC LIMIT ?""", (state,state,query,query,query,query,query,limit)).fetchall()
+
+
+def indicators(root, query=""):
+    with history.database(root) as db:
+        return db.execute("""SELECT kind,value,count(*) FROM iocs WHERE instr(value,?)
+            GROUP BY kind,value ORDER BY count(*) DESC,value LIMIT 300""",
+            (query.strip().lower(),)).fetchall()
+
+
+def review(root, cid, change=None):
+    with history.database(root) as db:
+        prepare(db)
+        if change is not None:
+            state, note = change
+            if state not in STATES or len(note) > 4000:
+                raise ValueError("Invalid status or note longer than 4000 characters")
+            if not db.execute("SELECT 1 FROM cases WHERE id=?", (cid,)).fetchone():
+                raise ValueError("Case is not indexed")
+            db.execute("INSERT OR REPLACE INTO reviews VALUES(?,?,?,?)",
+                       (cid,state,note,datetime.now(timezone.utc).isoformat(timespec="seconds")))
+        return db.execute("SELECT state,note,updated FROM reviews WHERE id=?", (cid,)).fetchone() or ("Open","","")
+
+
+def evidence(root, cid):
+    if not re.fullmatch(r"AD-\d{8}-\d{6}-[0-9a-f]{6}", cid):
+        raise ValueError("Invalid case ID")
+    folder = root / cid
+    manifest = folder / "case.json"
+    if folder.is_symlink() or manifest.is_symlink():
+        raise ValueError("Unexpected symbolic link")
+    meta = json.loads(manifest.read_text(encoding="utf-8"))
+    if meta["case_id"] != cid:
+        raise ValueError("Case ID mismatch")
+    reports = {}
+    for name in meta["artifacts"]:
+        path = Path(name)
+        if path.parent != folder or path.suffix not in (".pdf", ".json"):
+            continue
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 64*1024**2:
+            raise ValueError("Missing or unsupported artifact")
+        raw = path.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != meta.get("sha256", {}).get(name):
+            raise ValueError("Artifact integrity mismatch")
+        if path.suffix == ".json":
+            reports["json"] = json.loads(raw)
+        else:
+            reports["pdf"] = path
+    if "json" not in reports:
+        raise ValueError("No local JSON. Inspect custom output separately.")
+    data = reports["json"]
+    if data["case_id"] != cid:
+        raise ValueError("Evidence ID mismatch")
+    return meta, data, reports.get("pdf")
+
+
+def arguments(module, source, profile, recursive):
+    path = Path(source).expanduser()
+    if not source or not (path.is_dir() if module == "batch" else path.is_file()):
+        raise ValueError("Select a folder for Batch or a regular file for other modules.")
+    args = [str(path.resolve())]
+    if module == "batch":
+        return args + ["--profile", profile] + (["--recursive"] if recursive else [])
+    return args if module == "yara" else args + ["--checks", "all"]
+
+
+def suggest(path):
+    if path.is_dir():
+        return "batch"
+    ext = path.suffix.lower()
+    if ext in {".doc", ".docm", ".docx", ".xls", ".xlsm", ".xlsx", ".ppt", ".pptm", ".pptx", ".rtf"}:
+        return "office"
+    return {".eml":"email", ".msg":"email", ".zip":"archive", ".pdf":"pdf"}.get(ext,"file")

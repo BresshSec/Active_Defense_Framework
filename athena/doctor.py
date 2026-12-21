@@ -8,7 +8,7 @@ from pathlib import Path
 CORE = ("python3", "file", "pdfinfo", "pdfid", "qpdf", "pdf-parser",
         "clamscan", "exiftool", "oleid", "olevba", "yara")
 OPTIONAL = ("binwalk3", "xfce4-terminal", "pdfdetach", "pdfsig", "pdftotext",
-            "pdfimages", "mraptor", "msodde")
+            "pdfimages", "mraptor", "msodde", "msgconvert", "zbarimg", "tesseract", "pdftoppm")
 SIGNATURE_DIR = Path("/var/lib/clamav")
 
 
