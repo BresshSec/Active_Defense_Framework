@@ -1,8 +1,7 @@
 """Run local YARA triage rules against a file or directory."""
 
 import argparse
-import hashlib
-import json
+from athena import cases
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -51,9 +50,9 @@ def main(argv=None):
                  ["No match from selected rules; this does not prove safety"])
     else:
         notes = [f"YARA check {result['status']}; inspect output"]
-    rules_hash = hashlib.sha256(rules.read_bytes()).hexdigest()
+    rules_hash = cases.digest_file(rules)
     if target.is_file():
-        digest = hashlib.sha256(target.read_bytes()).hexdigest()
+        digest = cases.digest_file(target)
         size = target.stat().st_size
     else:
         digest = rules_hash
@@ -67,7 +66,7 @@ def main(argv=None):
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     stem = "athena-yara-" + digest[:12] + "-" + stamp
     json_path = out / (stem + ".json")
-    json_path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    cases.write_results(json_path, data)
     try:
         report = out / (stem + ".pdf")
         make_pdf(report, data)

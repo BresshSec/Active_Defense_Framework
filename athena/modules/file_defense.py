@@ -1,8 +1,8 @@
 """Static triage for arbitrary files. No sample content is executed."""
 
 import argparse
+from athena import cases
 import hashlib
-import json
 import math
 import re
 import sys
@@ -145,10 +145,10 @@ def main(argv=None):
                                      if check.build else internal_check(check.key, path))
     notes = []
     clam = data["checks"].get("clamscan", {})
-    if clam.get("exit_code") == 1 or " FOUND" in clam.get("output", ""):
+    if clam.get("exit_code") == 1:
         notes.append("ClamAV reported a detection; inspect full output")
     for key, result in data["checks"].items():
-        if result["status"] not in ("ok", "exit_error") or (result["status"] == "exit_error" and key != "clamscan"):
+        if result["status"] not in ("ok", "detected"):
             notes.append(f"{key}: {result['status']} (check incomplete)")
     if not notes:
         notes.append("No alert from selected checks; this does not prove the file is safe")
@@ -157,7 +157,7 @@ def main(argv=None):
     out.mkdir(parents=True, exist_ok=True)
     stem = "athena-file-" + digest.hexdigest()[:12]
     json_path = out / (stem + ".json")
-    json_path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    cases.write_results(json_path, data)
     try:
         report = out / (stem + ".pdf")
         make_pdf(report, data)

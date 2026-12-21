@@ -1,8 +1,8 @@
 """Offline EML triage. No attachments are extracted or opened."""
 
 import argparse
+from athena import cases
 import hashlib
-import json
 import re
 import sys
 from datetime import datetime, timezone
@@ -165,7 +165,7 @@ def main(argv=None):
     out.mkdir(parents=True, exist_ok=True)
     stem = "athena-email-" + data["sha256"][:12]
     json_path = out / (stem + ".json")
-    json_path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    cases.write_results(json_path, data)
     try:
         pdf_path = out / (stem + ".pdf")
         make_pdf(pdf_path, data)

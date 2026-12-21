@@ -1,5 +1,27 @@
 # Athena Defense
 
+## Desktop preview for Kali
+
+Run `bash install-kali.sh` from this checkout, then `Athenadef gui` from your desktop session.
+Existing installations pointing to this checkout only need `sudo apt install python3-tk xdg-utils`.
+The original CLI remains available via `Athenadef`.
+
+Choose a module, browse for a file (a directory for Batch), then select **Run analysis**.
+Single-file modules use all checks. Batch is non-recursive and defaults to quick (no ClamAV).
+Select deep for antivirus checks. YARA uses bundled rules. Review the latest 50 local cases
+and open their folders to inspect the JSON and PDF. Older cases without matching case IDs
+may require manual review. Keep the terminal open for diagnostic messages.
+
+Batch status reflects selected checks: detected means ClamAV returned 1, incomplete indicates
+a check could not finish, review indicates observations, and ok means no observation was raised.
+A detection can coexist with incomplete coverage (see `complete` in JSON).
+Skipped files and scan errors count as incomplete in the summary.
+The normal case directory isolates each run. Reusing a custom output directory can overwrite
+earlier reports with matching filenames. External tool previews retain the first 100,000 bytes
+of combined output. Run as an unprivileged user in an isolated analysis environment.
+
+## CLI overview
+
 An interactive, local defense framework for Kali Linux. Launch it by typing `Athenadef`. On a Kali desktop with Xfce, it opens a new maximized terminal window. On a headless system it runs in the current terminal. The blue manager offers PDF, File, Email, Archive, Office, Batch, and YARA Defense. The PDF module retains its red banner. Every scan gets a local case folder with a PDF report, JSON evidence, and case manifest.
 
 ## Install

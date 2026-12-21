@@ -1,8 +1,7 @@
 """Static Microsoft Office document triage."""
 
 import argparse
-import hashlib
-import json
+from athena import cases
 import re
 import sys
 import zipfile
@@ -117,7 +116,7 @@ def main(argv=None):
             return 130
     if not chosen:
         return 0
-    raw_hash = hashlib.sha256(path.read_bytes()).hexdigest()
+    raw_hash = cases.digest_file(path)
     data = {"module": "Athena Office Defense", "file": str(path), "size_bytes": path.stat().st_size,
             "sha256": raw_hash, "timestamp_utc": datetime.now(timezone.utc).isoformat(),
             "selected_checks": [c.key for c in chosen], "checks": {}}
@@ -130,7 +129,7 @@ def main(argv=None):
     if ooxml.get("count", 0):
         observations.append(f"OOXML: {ooxml['count']} item(s) warrant review")
     clam = data["checks"].get("clamscan", {})
-    if clam.get("exit_code") == 1 or " FOUND" in clam.get("output", ""):
+    if clam.get("exit_code") == 1:
         observations.append("ClamAV reported a detection")
     for key, result in data["checks"].items():
         if result["status"] not in ("ok", "not_applicable"):
@@ -140,7 +139,7 @@ def main(argv=None):
     out.mkdir(parents=True, exist_ok=True)
     stem = "athena-office-" + raw_hash[:12]
     json_path = out / (stem + ".json")
-    json_path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    cases.write_results(json_path, data)
     try:
         report = out / (stem + ".pdf")
         make_pdf(report, data)

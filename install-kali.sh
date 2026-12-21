@@ -13,7 +13,7 @@ if [[ "${ID:-}" != kali ]]; then
 fi
 
 packages=(
-  python3 python3-reportlab file poppler-utils qpdf pdfid pdf-parser
+  python3 python3-tk xdg-utils python3-reportlab file poppler-utils qpdf pdfid pdf-parser
   clamav clamav-freshclam libimage-exiftool-perl xfce4-terminal oletools yara
 )
 

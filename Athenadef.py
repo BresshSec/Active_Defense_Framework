@@ -36,7 +36,15 @@ MODULES = {"pdf": pdf_defense, "file": file_defense, "email": email_defense,
            "batch": batch_defense, "yara": yara_defense}
 
 
-def run_module(name, argv):
+def run_module(name, argv, on_case=None):
+    token = cases.active_files.set([])
+    try:
+        return _run_module(name, argv, on_case)
+    finally:
+        cases.active_files.reset(token)
+
+
+def _run_module(name, argv, on_case):
     case_id, case_dir = cases.create_case(name)
     started = datetime.now(timezone.utc).isoformat()
     custom_output = any(arg in ("-o", "--output-dir") or arg.startswith("--output-dir=")
@@ -69,7 +77,9 @@ def run_module(name, argv):
     if not any(output_dir.glob("*.json")) and code == 0 and output_dir == case_dir:
         case_dir.rmdir()
         return code
-    cases.save_manifest(case_id, case_dir, name, started, output_dir, code)
+    manifest = cases.save_manifest(case_id, case_dir, name, started, output_dir, code)
+    if on_case:
+        on_case(manifest)
     print(f"Case: {case_id}  |  {case_dir}")
     return code
 
@@ -77,9 +87,15 @@ def run_module(name, argv):
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Athena Defense module manager")
     parser.add_argument("--inline", action="store_true", help="Stay in the current terminal")
-    parser.add_argument("module", nargs="?", choices=(*MODULES, "doctor", "cases"))
+    parser.add_argument("module", nargs="?", choices=(*MODULES, "gui", "doctor", "cases"))
     parser.add_argument("module_args", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
+    if args.module == "gui":
+        try:
+            from athena.gui import launch
+        except ImportError as exc:
+            parser.error(f"GUI unavailable ({exc}). Install python3-tk.")
+        return launch(run_module, tuple(MODULES))
     if not args.inline and not os.environ.get("ATHENA_CHILD") and (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
         terminal = shutil.which("xfce4-terminal")
         if terminal:

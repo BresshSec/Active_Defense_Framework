@@ -1,8 +1,8 @@
 """Bounded, offline triage of a directory of suspicious files."""
 
 import argparse
+from athena import cases
 import hashlib
-import json
 import re
 import sys
 import zipfile
@@ -28,8 +28,7 @@ def collect_files(directory, recursive, max_files, exclude=None):
         if len(files) < max_files:
             files.append(path)
         else:
-            omitted = 1
-            break
+            omitted += 1
     return sorted(files), omitted
 
 
@@ -91,15 +90,21 @@ def scan_file(path, profile, max_size):
     if profile == "deep":
         checks["clamscan"] = run_check("clamscan", ["clamscan", "--no-summary", "--", str(path)], 90)
         clam = checks["clamscan"]
-        if clam.get("exit_code") == 1 or " FOUND" in clam.get("output", ""):
+        if clam.get("exit_code") == 1:
             notes.append("ClamAV reported a detection")
+    detected = checks.get("clamscan", {}).get("exit_code") == 1
+    incomplete = False
     for name, result in checks.items():
+        if name == "clamscan" and detected:
+            continue
         if result["status"] not in ("ok", "not_applicable"):
+            incomplete = True
             notes.append(f"{name}: {result['status']} (review output)")
     lines = [f"SHA-256: {digest.hexdigest()}", f"Size: {size} bytes"]
     for name, result in checks.items():
         lines.append(f"\n[{name}] {result['status']}\n{result['output'][:2500]}")
-    return {"status": "ok", "sha256": digest.hexdigest(), "size_bytes": size,
+    status = "detected" if detected else "incomplete" if incomplete else "review" if notes else "ok"
+    return {"status": status, "complete": not incomplete, "sha256": digest.hexdigest(), "size_bytes": size,
             "checks": checks, "observations": notes, "output": "\n".join(lines)[:15000]}
 
 
@@ -151,17 +156,19 @@ def main(argv=None):
         manifest.update(relative.encode("utf-8", "replace") + b"\x00" + result.get("sha256", "").encode() + b"\n")
         if result.get("observations") or result["status"] != "ok":
             flagged += 1
-    summary = [f"Scanned {len(files)} files; {flagged} with observations or incomplete checks"]
+    detections = sum(r["status"] == "detected" for r in checks.values())
+    incomplete = sum(not r.get("complete", False) for r in checks.values())
+    summary = [f"ClamAV detections: {detections} | Incomplete files: {incomplete}",f"Scanned {len(files)} files; {flagged} with observations or incomplete checks"]
     if omitted:
-        summary.append("At least one file omitted by the --max-files limit")
+        summary.append(f"{omitted} file(s) omitted by the --max-files limit")
     summary.append("Observations are triage leads, not a malware verdict")
     data = {"module": "Athena Batch Defense", "file": str(directory), "size_bytes": sum(item.get("size_bytes", 0) for item in checks.values()),
             "sha256": manifest.hexdigest(), "timestamp_utc": datetime.now(timezone.utc).isoformat(),
-            "profile": args.profile, "recursive": args.recursive, "observations": summary, "checks": checks}
+            "omitted": omitted, "profile": args.profile, "recursive": args.recursive, "observations": summary, "checks": checks}
     out.mkdir(parents=True, exist_ok=True)
     stem = "athena-batch-" + data["sha256"][:12]
     json_path = out / (stem + ".json")
-    json_path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    cases.write_results(json_path, data)
     try:
         report = out / (stem + ".pdf")
         pdf_data = dict(data)

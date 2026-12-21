@@ -2,8 +2,8 @@
 """Athena PDF Defense: interactive, local PDF triage for Kali Linux."""
 
 import argparse
+from athena import cases
 import hashlib
-import json
 import os
 import re
 import shutil
@@ -22,7 +22,7 @@ BANNER = r"""
  / ___ \ |_| | | |  __/ | | | (_| |        |  __/| |_| |  _|
 /_/   \_\__|_| |_|\___|_| |_|\__,_|        |_|   |____/|_|
              Athena PDF Defense
-     a pdf active defense framework made by Bressh
+     Athena Defense | Local static analysis
 """
 
 @dataclass(frozen=True)
@@ -103,16 +103,47 @@ def find_urls(pdf):
             "count": len(urls), "note": "Compressed or encoded URLs may be missed"}
 
 
+def bounded_run(command, timeout, limit=100000):
+    """Drain both streams while retaining only a bounded preview (Kali/POSIX)."""
+    import selectors
+    import signal
+    import time
+
+    deadline = time.monotonic() + timeout
+    preview = bytearray()
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          stdin=subprocess.DEVNULL, start_new_session=True) as proc:
+        try:
+            with selectors.DefaultSelector() as selector:
+                selector.register(proc.stdout, selectors.EVENT_READ)
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0 or not selector.select(remaining):
+                        raise subprocess.TimeoutExpired(command, timeout)
+                    chunk = os.read(proc.stdout.fileno(), 65536)
+                    if not chunk:
+                        break
+                    preview.extend(chunk[:max(0, limit + 1 - len(preview))])
+            code = proc.wait(timeout=max(0, deadline - time.monotonic()))
+        except BaseException:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            raise
+    return code, preview[:limit].decode(errors="replace").strip(), len(preview) > limit
+
+
 def run_check(name, command, timeout):
     if not shutil.which(command[0]):
         return {"status": "unavailable", "command": command, "output": "Tool not installed"}
     try:
-        result = subprocess.run(command, capture_output=True, text=True, errors="replace",
-                                timeout=timeout, stdin=subprocess.DEVNULL, check=False)
-        output = (result.stdout + "\n" + result.stderr).strip()
-        return {"status": "ok" if result.returncode == 0 else "exit_error",
-                "exit_code": result.returncode, "command": command,
-                "output": output[:100000], "truncated": len(output) > 100000}
+        code, output, truncated = bounded_run(command, timeout)
+        status = "ok" if code == 0 else "exit_error"
+        if name == "clamscan" and code == 1:
+            status = "detected"
+        return {"status": status, "exit_code": code, "command": command,
+                "output": output, "truncated": truncated}
     except subprocess.TimeoutExpired:
         return {"status": "timeout", "command": command, "output": f"Exceeded {timeout}s"}
     except OSError as exc:
@@ -132,7 +163,7 @@ def observations(results):
     if "qpdf" in results and results["qpdf"]["status"] not in ("ok", "unavailable"):
         found.append("qpdf reported an error; inspect its full output")
     clam = results.get("clamscan", {"output": ""})
-    if clam.get("exit_code") == 1 or " FOUND" in clam["output"]:
+    if clam.get("exit_code") == 1:
         found.append("ClamAV reported a detection; inspect its full output")
     if "urls" in results and results["urls"].get("count", 0):
         found.append(f"Found {results['urls']['count']} literal URL(s); review without visiting")
@@ -197,7 +228,7 @@ def make_pdf(path, data):
                                    ("FONTSIZE", (0, 0), (-1, -1), 8)]))
         story.extend([Spacer(1, 12), table, PageBreak()])
     for name, result in data["checks"].items():
-        story.append(Paragraph(name + " — " + result["status"], styles["Heading2"]))
+        story.append(Paragraph(escape(name) + " — " + result["status"], styles["Heading2"]))
         lines = result["output"].splitlines() or ["(no output)"]
         if name == "pdftotext":
             lines = lines[:80]
@@ -206,6 +237,7 @@ def make_pdf(path, data):
             block = "\n".join(line[:100] for line in lines[start:start + 55])
             story.append(Preformatted(block, styles["AthenaCode"], maxLineLength=100))
     doc.build(story)
+    cases.record(path)
 
 
 def main(argv=None):
@@ -272,7 +304,7 @@ def main(argv=None):
     data["observations"] = observations(data["checks"])
     base = "athena-" + digest.hexdigest()[:12]
     json_path = out / (base + ".json")
-    json_path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    cases.write_results(json_path, data)
     try:
         pdf_path = out / (base + ".pdf")
         make_pdf(pdf_path, data)

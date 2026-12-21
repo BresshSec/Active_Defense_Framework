@@ -1,8 +1,7 @@
 """Inspect ZIP archives without extracting or executing members."""
 
 import argparse
-import hashlib
-import json
+from athena import cases
 import re
 import stat
 import sys
@@ -156,7 +155,7 @@ def main(argv=None):
     if len(entries) > MAX_MEMBERS:
         parser.error("Archive exceeds 10,000 member limit")
     results, observations = analyze(entries, selected)
-    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    digest = cases.digest_file(path)
     data = {"module": "Athena Archive Defense", "file": str(path), "size_bytes": path.stat().st_size,
             "sha256": digest, "timestamp_utc": datetime.now(timezone.utc).isoformat(),
             "selected_checks": selected, "observations": observations, "checks": results}
@@ -164,7 +163,7 @@ def main(argv=None):
     out.mkdir(parents=True, exist_ok=True)
     stem = "athena-archive-" + digest[:12]
     json_path = out / (stem + ".json")
-    json_path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    cases.write_results(json_path, data)
     try:
         report = out / (stem + ".pdf")
         make_pdf(report, data)

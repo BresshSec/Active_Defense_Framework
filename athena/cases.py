@@ -1,10 +1,36 @@
 """Local case folders and minimal manifests for Athena runs."""
 
-import json
+from contextvars import ContextVar
 import os
+import hashlib
+import json
 import secrets
 from datetime import datetime, timezone
 from pathlib import Path
+
+active_files = ContextVar("active_files", default=None)
+
+
+def record(path):
+    files = active_files.get()
+    if files is not None:
+        files.append(str(path.absolute()))
+
+
+def digest_file(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def write_results(path, data):
+    if os.environ.get("ATHENA_CASE_ID"):
+        data["case_id"] = os.environ["ATHENA_CASE_ID"]
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    record(path)
+
 
 ROOT = Path.home() / "AthenaDefense" / "cases"
 
@@ -18,12 +44,7 @@ def create_case(module, root=ROOT):
 
 
 def save_manifest(case_id, case_dir, module, started, output_dir, result_code):
-    artifacts = []
-    if output_dir.is_dir():
-        started_ts = datetime.fromisoformat(started).timestamp()
-        artifacts = [str(path) for path in sorted(output_dir.iterdir())
-                     if path.is_file() and path.suffix in (".json", ".pdf")
-                     and path.stat().st_mtime >= started_ts - 1]
+    artifacts = list(active_files.get() or ())
     data = {"case_id": case_id, "module": module, "started_utc": started,
             "finished_utc": datetime.now(timezone.utc).isoformat(),
             "result_code": result_code, "output_dir": str(output_dir), "artifacts": artifacts}
