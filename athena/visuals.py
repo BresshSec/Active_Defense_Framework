@@ -8,7 +8,7 @@ MINT = "#5cdaba"
 AMBER = "#ffca76"
 RED = "#ff8099"
 DIM = "#9caec9"
-COLORS = {"NO ALERT":MINT,"DETECTED":RED,"REVIEW":AMBER,"UNRESOLVED":"#b9a2ff",
+COLORS = {"Critical":RED,"High":AMBER,"Medium":"#b9a2ff","Low":BLUE,"Info":MINT,"NO ALERT":MINT,"DETECTED":RED,"REVIEW":AMBER,"UNRESOLVED":"#b9a2ff",
           "Complete":MINT,"Incomplete":AMBER,"Open":BLUE,"Closed":MINT,"Investigating":"#b9a2ff",
           "available":MINT,"missing":RED}
 CENTER = Qt.AlignmentFlag.AlignCenter

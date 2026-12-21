@@ -1,8 +1,8 @@
-"""Athena Defense 2.5 desktop console."""
+"""Athena Defense 2.6 desktop console."""
 from pathlib import Path
 import sqlite3
 from datetime import datetime, timezone
-from . import exports
+from . import exports, greenbone
 import tempfile
 from . import demo as training
 from .visuals import icon, Badge, Graphic
@@ -115,6 +115,23 @@ def fill(obj, rows):
     obj.setSortingEnabled(True)
 
 
+class ImportReport(QThread):
+    def __init__(self,root,path):
+        super().__init__()
+        self.root,self.path = root,path
+        self.failure = ""
+
+    def run(self):
+        try:
+            if not self.path.is_file():
+                raise ValueError("Select a regular CSV file")
+            with self.path.open("rb") as stream:
+                raw = stream.read(greenbone.MAX_BYTES+1)
+            self.digest,self.added = greenbone.ingest(self.root,raw,self.path.name)
+        except Exception as exc:
+            self.failure = str(exc) or type(exc).__name__
+
+
 class Scan(QThread):
     def __init__(self, run_module, name, args):
         super().__init__()
@@ -134,7 +151,7 @@ class Scan(QThread):
 
 
 class Console(QMainWindow):
-    pages = ("Dashboard", "New analysis", "Cases", "Investigation", "IOC explorer", "System health")
+    pages = ("Dashboard", "New analysis", "Cases", "Investigation", "IOC explorer", "System health", "OpenVAS")
     columns = ("Case ID","File","UTC","Analyst","Module","Verdict","Priority","Coverage","Status")
 
     def __init__(self, runner, modules, root=None, demo=False):
@@ -145,7 +162,7 @@ class Console(QMainWindow):
         self.root = root or cases.ROOT
         self.setWindowIcon(icon(6))
         self.runner, self.job, self.cid = runner, None, None
-        self.setWindowTitle("Athena Defense 2.5  /  "+("DEMO — synthetic data" if demo else "Security operations"))
+        self.setWindowTitle("Athena Defense 2.6  /  "+("DEMO — synthetic data" if demo else "Security operations"))
         self.setAcceptDrops(not demo)
         self.resize(1190,760)
         self.setMinimumSize(930,620)
@@ -163,7 +180,7 @@ class Console(QMainWindow):
         mark = label("")
         mark.setPixmap(icon(6).pixmap(26,26))
         row(nav,mark,label("ATHENA","brand"),None)
-        nav.addWidget(label("Defense   /   2.5"))
+        nav.addWidget(label("Defense   /   2.6"))
         nav.addSpacing(12)
         self.buttons = []
         for i, name in enumerate(self.pages):
@@ -224,7 +241,115 @@ class Console(QMainWindow):
         layout.addWidget(self.signatures)
         self.tools = table(("Engine","Availability"))
         layout.addWidget(self.tools)
+        self.importer = None
+        self.build_openvas()
         self.go(0)
+
+    def build_openvas(self):
+        layout = self.page()
+        self.reports = QComboBox()
+        self.reports.setMinimumContentsLength(28)
+        self.reports.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.import_btn = button("Import CSV Results",self.import_report,"primary")
+        self.import_btn.setEnabled(not self.demo)
+        row(layout,label("Imported UTC"),self.reports,self.import_btn).setStretch(1,1)
+        self.gb_query = QLineEdit()
+        self.gb_query.setPlaceholderText("IP, hostname, port, NVT or CVE")
+        self.gb_band = QComboBox()
+        self.gb_band.addItems(["All bands",*greenbone.LEVELS])
+        self.gb_query.returnPressed.connect(self.filter_report)
+        self.gb_band.currentIndexChanged.connect(lambda _:self.filter_report())
+        self.reports.currentIndexChanged.connect(lambda _:self.filter_report())
+        row(layout,self.gb_query,self.gb_band,button("Filter",self.filter_report))
+        self.gb_total = label("","caption")
+        layout.addWidget(self.gb_total)
+        self.gb_table = table(("#","Band","CVSS","Host","Port","Finding","CVE"),5)
+        for col,width in ((3,180),(6,140)):
+            self.gb_table.horizontalHeader().setSectionResizeMode(col,QHeaderView.ResizeMode.Fixed)
+            self.gb_table.setColumnWidth(col,width)
+        self.gb_table.itemSelectionChanged.connect(self.show_finding)
+        layout.addWidget(self.gb_table,1)
+        self.prev = button("Previous",lambda:self.filter_report(self.offset-100))
+        self.next_page = button("Next",lambda:self.filter_report(self.offset+100))
+        row(layout,label("Select a row for the reported solution. Sorting applies to this page."),None,self.prev,self.next_page)
+        self.gb_text = QPlainTextEdit()
+        self.gb_text.setReadOnly(True)
+        self.gb_text.setMaximumHeight(148)
+        layout.addWidget(self.gb_text)
+        self.offset = 0
+        if self.demo:
+            greenbone.ingest(self.root,greenbone.DEMO,"DEMO - Synthetic results.csv")
+
+    def import_report(self):
+        if self.demo or self.importer is not None:
+            return
+        path,_ = QFileDialog.getOpenFileName(self,"Greenbone CSV Results","","CSV (*.csv *.CSV)")
+        if not path:
+            return
+        self.import_btn.setEnabled(False)
+        self.status.setText("Importing local Greenbone report …")
+        self.importer = ImportReport(self.root,Path(path))
+        self.importer.finished.connect(self.report_finished)
+        self.importer.start()
+
+    def report_finished(self):
+        job,self.importer = self.importer,None
+        self.import_btn.setEnabled(True)
+        job.deleteLater()
+        if job.failure:
+            self.status.setText("Import failed: "+job.failure)
+            return
+        self.gb_query.clear()
+        self.gb_band.setCurrentIndex(0)
+        self.status.setText("Report imported" if job.added else "Identical report already indexed")
+        self.load_reports(job.digest)
+
+    def load_reports(self,preferred=None):
+        rows = greenbone.reports(self.root)
+        digest = preferred or self.reports.currentData()
+        self.reports.blockSignals(True)
+        self.reports.clear()
+        for key,stamp,name,n in rows:
+            self.reports.addItem(f"{stamp[:16].replace('T',' ')}   /   {name}   /   {n} rows   /   {key[:8]}",key)
+        if rows:
+            self.reports.setCurrentIndex(max(0,self.reports.findData(digest)))
+        self.reports.blockSignals(False)
+        self.filter_report()
+
+    def filter_report(self,offset=0):
+        self.offset = max(0,offset)
+        self.gb_text.clear()
+        self.gb_table.setRowCount(0)
+        self.prev.setEnabled(False)
+        self.next_page.setEnabled(False)
+        digest = self.reports.currentData()
+        if not digest:
+            self.gb_total.setText("Import a Greenbone CSV Results export to begin.")
+            self.gb_text.setPlainText("Local snapshots only. No scanner connection or credentials required.")
+            return
+        band = self.gb_band.currentText() if self.gb_band.currentIndex() else ""
+        try:
+            counts,rows = greenbone.results(self.root,digest,self.gb_query.text(),band,self.offset)
+        except sqlite3.Error as exc:
+            self.status.setText(str(exc))
+            return
+        n,hosts,critical,high = counts
+        self.gb_total.setText(f"{n} results    /    {hosts} hosts    /    {critical} critical    /    {high} high    /    Page {1+self.offset//100}")
+        self.prev.setEnabled(self.offset>0)
+        self.next_page.setEnabled(self.offset+100<n)
+        fill(self.gb_table,[(i,b,"—" if s is None else str(s),ip+("  "+host if host and host!=ip else ""),
+                             port,title,cves[:100]) for i,b,s,ip,host,port,title,cves in rows])
+        self.gb_text.setPlainText("CVSS bands: Critical 9+, High 7+, Medium 4+, Low above 0. Source severity used if score is absent. Counts reflect the selected export and filters.")
+
+    def show_finding(self):
+        row_id = self.gb_table.currentRow()
+        if row_id<0 or not self.gb_table.item(row_id,0):
+            return
+        number = int(self.gb_table.item(row_id,0).text())
+        result = greenbone.detail(self.root,self.reports.currentData(),number)
+        if result:
+            title,original,cves,solution = result
+            self.gb_text.setPlainText(f"{title}\nSource severity: {original or '—'}\n{cves}\n\n{solution or 'No solution supplied in this report.'}")
 
     def page(self):
         widget = QWidget()
@@ -273,7 +398,7 @@ class Console(QMainWindow):
         for offset in range(24):
             year,m = divmod(now.year*12+now.month-1-offset,12)
             self.month.addItem(f"{year}-{m+1:02}")
-        row(layout,label("Recent investigations","caption"),None,self.month,button("Monthly PDF",lambda:self.export("pdf")))
+        row(layout,label("Recent investigations","caption"),None,button("OpenVAS",lambda:self.go(6)),self.month,button("Monthly PDF",lambda:self.export("pdf")))
         self.recent = table(self.columns,1)
         self.recent.cellDoubleClicked.connect(lambda i,j:self.open_case(self.recent.item(i,0).text()))
         layout.addWidget(self.recent,1)
@@ -424,6 +549,8 @@ class Console(QMainWindow):
                     rows, msg = doctor.inspect()
                 self.signatures.setText("ClamAV  /  "+msg)
                 fill(self.tools,rows)
+            elif index == 6:
+                self.load_reports()
         except (sqlite3.Error,OSError,ValueError) as exc:
             self.status.setText(str(exc))
 
@@ -589,7 +716,7 @@ class Console(QMainWindow):
         job.deleteLater()
 
     def closeEvent(self,event):
-        if self.job is not None:
+        if self.importer is not None or self.job is not None:
             self.status.setText("Wait for the running analysis before closing.")
             event.ignore()
         elif not self.confirm():

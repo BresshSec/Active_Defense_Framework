@@ -1,5 +1,27 @@
 # Athena Defense
 
+## Desktop 2.6 / OpenVAS reports
+
+Open the OpenVAS page in the Qt console. In demo mode it shows five synthetic rows
+on three documentation hosts. Import is disabled in this mode. In local mode choose
+**Import CSV Results** and select an existing Greenbone CSV Results export. No scanner
+access, credentials, outbound requests or new Python packages are required.
+
+- Supports UTF-8 (optional BOM), comma or semicolon, quoted multiline cells. Requires IP
+  or Hostname, NVT Name and CVSS or Severity. Up to 16 MiB and 25,000 rows per snapshot.
+- Choose snapshots by UTC import time, filename and digest prefix. Identical bytes reuse
+  one snapshot. Results are source rows, not unique vulnerabilities. Source export filters
+  determine what is present. No inference about closure or remediation is made.
+- Search IP, host, port, NVT name or CVE. Select a row to inspect the original severity
+  and solution as plain text. Page size 100. Sorting applies to the visible page.
+- Display bands use numeric CVSS when available (Critical >=9, High >=7, Medium >=4,
+  Low >0, Info 0). Without a numeric score the source label is used, otherwise Unknown.
+  A displayed band may differ from the original scanner label.
+- Imported data is kept in gb_reports and gb_rows in the local unencrypted index.sqlite3.
+  This includes hostnames, addresses, ports, finding titles, CVEs and solution text.
+  Restrict access to the workspace. Reindexing cases does not remove snapshots.
+  The case dashboard and monthly case PDF remain separate from scanner counts.
+
 ## Desktop 2.5 / team workflow preview
 
 Launch with `Athenadef gui --demo` for synthetic data or `Athenadef gui --qt` for local work.
