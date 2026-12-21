@@ -1,7 +1,7 @@
 """Bounded, offline triage of a directory of suspicious files."""
 
 import argparse
-from athena import cases
+from athena import cases, inspection
 import hashlib
 import re
 import sys
@@ -44,7 +44,17 @@ def scan_file(path, profile, max_size):
     notes = []
     type_result = run_check("file", ["file", "--", str(path)], 30)
     checks["file"] = type_result
-    suffix = path.suffix.lower()
+    try:
+        suffix, mismatch = inspection.route(path)
+        if mismatch:
+            notes.append(f"Signature suggests {suffix} despite filename")
+    except (OSError, zipfile.BadZipFile, ValueError):
+        suffix = path.suffix.lower()
+        checks["format"] = {"status": "error", "output": "Cannot classify container"}
+    if profile == "deep" and suffix in {".eml", ".zip", ".docx", ".pdf"}:
+        checks["content_tree"] = inspection.inspect(path, "file")
+        if checks["content_tree"].get("findings"):
+            notes.append("Review nested content indicators")
     if suffix == ".pdf":
         if type_result["status"] == "ok" and "PDF document" not in type_result["output"]:
             notes.append("PDF extension does not match detected file type")
@@ -88,16 +98,18 @@ def scan_file(path, profile, max_size):
         except (OSError, zipfile.BadZipFile, zipfile.LargeZipFile) as exc:
             checks["zip"] = {"status": "error", "output": str(exc)}
     if profile == "deep":
-        checks["clamscan"] = run_check("clamscan", ["clamscan", "--no-summary", "--", str(path)], 90)
+        checks["clamscan"] = run_check("clamscan", ["clamscan", "--alert-exceeds-max=yes", "--no-summary", "--", str(path)], 90)
         clam = checks["clamscan"]
-        if clam.get("exit_code") == 1:
+        if clam.get("status") == "detected":
             notes.append("ClamAV reported a detection")
-    detected = checks.get("clamscan", {}).get("exit_code") == 1
+    detected = checks.get("clamscan", {}).get("status") == "detected"
     incomplete = False
     for name, result in checks.items():
-        if name == "clamscan" and detected:
+        if name == "clamscan" and detected and not result.get("truncated"):
             continue
-        if result["status"] not in ("ok", "not_applicable"):
+        if result["status"] in ("review", "warning"):
+            notes.append(f"{name}: review findings")
+        if result.get("truncated") or result["status"] not in ("ok", "not_applicable", "review", "warning"):
             incomplete = True
             notes.append(f"{name}: {result['status']} (review output)")
     lines = [f"SHA-256: {digest.hexdigest()}", f"Size: {size} bytes"]

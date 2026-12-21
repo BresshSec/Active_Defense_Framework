@@ -1,5 +1,29 @@
 # Athena Defense
 
+## Offline evidence and coverage
+
+Each new report starts with a verdict and a separate completion count. COMPLETE refers
+only to selected checks (files in Batch). REVIEW includes informational observations.
+DETECTED is a scanner alert, never a final classification. Missing engines, errors,
+truncation, known ClamAV size/recursion alerts and omitted files reduce coverage.
+YARA keeps diagnostics separate. Directory coverage remains unverified.
+The manifest stores SHA-256 for each output. The GUI checks the JSON against this
+local manifest before showing the findings. This cannot authenticate a rewritten manifest.
+
+Email attachments, Archive inventory, Office OOXML, File archive checks and selected
+Deep Batch formats include a content_tree. It inventories MIME parts and ZIP members
+in memory, hashes them, checks literal PDF markers, executable names, HTML link mismatch
+and Office macro names. It does not run every external engine on each child or decrypt
+documents. Numbered entries refer to the zero-based JSON items array. Bounds per tree:
+200 objects, five levels, 64 MiB total including the root, 16 MiB per ZIP entry.
+Worker timeout 25 seconds. POSIX worker limits: 15 seconds CPU and 512 MiB address space.
+These limits apply to this worker only. Other parsers still run separately. Use an
+isolated unprivileged VM with networking disabled. No external reputation lookup is added.
+
+For a benign demo, select Email and `examples/triage-demo.eml` with an HTML link whose displayed
+and destination hosts differ. Review content_tree in the GUI, then the case PDF and JSON.
+Run tests from the checkout with `python3 -m unittest discover -s tests -v`.
+
 ## Desktop preview for Kali
 
 Run `bash install-kali.sh` from this checkout, then `Athenadef gui` from your desktop session.
@@ -12,7 +36,7 @@ Select deep for antivirus checks. YARA uses bundled rules. Review the latest 50 
 and open their folders to inspect the JSON and PDF. Older cases without matching case IDs
 may require manual review. Keep the terminal open for diagnostic messages.
 
-Batch status reflects selected checks: detected means ClamAV returned 1, incomplete indicates
+Batch status reflects selected checks: detected indicates a ClamAV alert excluding recognized limit warnings, incomplete indicates
 a check could not finish, review indicates observations, and ok means no observation was raised.
 A detection can coexist with incomplete coverage (see `complete` in JSON).
 Skipped files and scan errors count as incomplete in the summary.

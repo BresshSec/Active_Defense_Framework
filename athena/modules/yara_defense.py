@@ -43,13 +43,26 @@ def main(argv=None):
     if target.is_dir():
         command.append("--recursive")
     command += [str(rules), str(target)]
-    result = run_check("yara", command, args.timeout + 10)
+    if target.is_file() and target.stat().st_size > 20 * 1024 * 1024:
+        result = {"status": "skipped", "output": "File exceeds 20 MiB rule scan limit"}
+    else:
+        result = run_check("yara", command, args.timeout + 10)
     if result.get("exit_code") == 0:
-        hits = bool(result["output"].strip())
-        notes = (["YARA produced match or warning output; review the rule names and targets"] if hits else
-                 ["No match from selected rules; this does not prove safety"])
+        hits = bool(result.get("matches", "").strip())
+        notes = ["YARA rule match; review context"] if hits else []
+        if hits:
+            result["status"] = "review"
+        if result.get("diagnostics") or result.get("truncated"):
+            result["complete"] = False
+            notes.append("YARA diagnostics or truncated output; check coverage")
+        if not notes:
+            notes.append("No match from selected rules; this does not prove safety")
     else:
         notes = [f"YARA check {result['status']}; inspect output"]
+    if target.is_dir():
+        result["complete"] = False
+        notes = [n for n in notes if not n.startswith("No match")]
+        notes.append("Directory coverage unverified. YARA may skip files over 20 MiB.")
     rules_hash = cases.digest_file(rules)
     if target.is_file():
         digest = cases.digest_file(target)

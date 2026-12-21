@@ -1,7 +1,7 @@
 """Offline EML triage. No attachments are extracted or opened."""
 
 import argparse
-from athena import cases
+from athena import cases, inspection
 import hashlib
 import re
 import sys
@@ -86,7 +86,7 @@ def analyze(message, selected):
             lines.append(f"Name: {name or '(unnamed)'} | MIME: {part.get_content_type()} | Size: {len(payload)} | SHA-256: {hashlib.sha256(payload).hexdigest()}")
             if name and (name.lower().endswith((".exe", ".js", ".vbs", ".lnk", ".scr")) or name.count(".") >= 2):
                 observations.append(f"Review attachment filename: {name}")
-        results["attachments"] = {"status": "ok", "output": "\n".join(lines) or "No attachments", "count": count}
+        results["attachments"] = {"status": "incomplete" if count > 200 else "ok", "output": "\n".join(lines) or "No attachments", "count": count}
     body_lines = []
     links = set()
     if "links" in selected or "body" in selected:
@@ -157,6 +157,8 @@ def main(argv=None):
     raw = path.read_bytes()
     message = BytesParser(policy=policy.default).parsebytes(raw)
     results, observations = analyze(message, selected)
+    if "attachments" in selected:
+        results["content_tree"] = inspection.inspect(path, "email")
     data = {"module": "Athena Email Defense", "file": str(path), "size_bytes": len(raw),
             "sha256": hashlib.sha256(raw).hexdigest(),
             "timestamp_utc": datetime.now(timezone.utc).isoformat(),

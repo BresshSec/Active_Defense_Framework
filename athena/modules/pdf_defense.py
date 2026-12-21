@@ -38,7 +38,7 @@ CHECKS = [
     Check("pdfinfo", "Defense", "Pages, encryption, metadata", lambda p: ["pdfinfo", str(p)]),
     Check("pdfid", "Defense", "PDF action and script keywords", lambda p: ["pdfid", str(p)]),
     Check("qpdf", "Defense", "Validate PDF structure", lambda p: ["qpdf", "--check", str(p)]),
-    Check("clamscan", "Defense", "Local antivirus signatures", lambda p: ["clamscan", "--no-summary", "--", str(p)]),
+    Check("clamscan", "Defense", "Local antivirus signatures", lambda p: ["clamscan", "--alert-exceeds-max=yes", "--no-summary", "--", str(p)]),
     Check("pdftotext", "Hunting", "Extract readable text", lambda p: ["pdftotext", str(p), "-"]),
     Check("pdf-parser", "Hunting", "Enumerate PDF objects", lambda p: ["pdf-parser", "-a", str(p)]),
     Check("pdfdetach", "Hunting", "List embedded attachments", lambda p: ["pdfdetach", "-list", str(p)]),
@@ -103,7 +103,7 @@ def find_urls(pdf):
             "count": len(urls), "note": "Compressed or encoded URLs may be missed"}
 
 
-def bounded_run(command, timeout, limit=100000):
+def bounded_run(command, timeout, limit=100000, diagnostics=None):
     """Drain both streams while retaining only a bounded preview (Kali/POSIX)."""
     import selectors
     import signal
@@ -111,19 +111,24 @@ def bounded_run(command, timeout, limit=100000):
 
     deadline = time.monotonic() + timeout
     preview = bytearray()
-    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE if diagnostics is not None else subprocess.STDOUT,
                           stdin=subprocess.DEVNULL, start_new_session=True) as proc:
         try:
             with selectors.DefaultSelector() as selector:
-                selector.register(proc.stdout, selectors.EVENT_READ)
-                while True:
+                selector.register(proc.stdout, selectors.EVENT_READ, preview)
+                if diagnostics is not None:
+                    selector.register(proc.stderr, selectors.EVENT_READ, diagnostics)
+                while selector.get_map():
                     remaining = deadline - time.monotonic()
-                    if remaining <= 0 or not selector.select(remaining):
+                    ready = selector.select(max(0, remaining))
+                    if remaining <= 0 or not ready:
                         raise subprocess.TimeoutExpired(command, timeout)
-                    chunk = os.read(proc.stdout.fileno(), 65536)
-                    if not chunk:
-                        break
-                    preview.extend(chunk[:max(0, limit + 1 - len(preview))])
+                    for key, _ in ready:
+                        chunk = os.read(key.fd, 65536)
+                        if chunk:
+                            key.data.extend(chunk[:max(0, limit + 1 - len(key.data))])
+                        else:
+                            selector.unregister(key.fileobj)
             code = proc.wait(timeout=max(0, deadline - time.monotonic()))
         except BaseException:
             try:
@@ -138,11 +143,23 @@ def run_check(name, command, timeout):
     if not shutil.which(command[0]):
         return {"status": "unavailable", "command": command, "output": "Tool not installed"}
     try:
-        code, output, truncated = bounded_run(command, timeout)
+        errors = bytearray() if name == "yara" else None
+        code, output, truncated = bounded_run(command, timeout, diagnostics=errors)
+        extra = {}
+        if errors is not None:
+            extra["matches"] = output
+            extra["diagnostics"] = errors[:100000].decode(errors="replace").strip()
+            truncated |= len(errors) > 100000
+            if errors:
+                output += "\nDiagnostics:\n" + extra["diagnostics"]
         status = "ok" if code == 0 else "exit_error"
+        if name == "qpdf" and code == 3:
+            status = "warning"
         if name == "clamscan" and code == 1:
             status = "detected"
-        return {"status": status, "exit_code": code, "command": command,
+            if re.search(r": Heuristics\.Limits\.Exceeded\S* FOUND$", output, re.MULTILINE):
+                status = "incomplete"
+        return {**extra, "status": status, "exit_code": code, "command": command,
                 "output": output, "truncated": truncated}
     except subprocess.TimeoutExpired:
         return {"status": "timeout", "command": command, "output": f"Exceeded {timeout}s"}
@@ -160,15 +177,17 @@ def observations(results):
                               pdfid["output"], re.MULTILINE)
             if match and int(match.group(1)):
                 found.append(f"pdfid found {label}: {match.group(1)}")
-    if "qpdf" in results and results["qpdf"]["status"] not in ("ok", "unavailable"):
+    if results.get("qpdf", {}).get("status") == "warning":
+        found.append("qpdf reported structural warnings")
+    elif "qpdf" in results and results["qpdf"]["status"] not in ("ok", "unavailable"):
         found.append("qpdf reported an error; inspect its full output")
     clam = results.get("clamscan", {"output": ""})
-    if clam.get("exit_code") == 1:
+    if clam.get("status") == "detected":
         found.append("ClamAV reported a detection; inspect its full output")
     if "urls" in results and results["urls"].get("count", 0):
         found.append(f"Found {results['urls']['count']} literal URL(s); review without visiting")
     for name, result in results.items():
-        if result["status"] in ("unavailable", "timeout", "error", "skipped"):
+        if result["status"] in ("unavailable", "timeout", "error", "skipped", "incomplete"):
             found.append(f"{name}: {result['status']} (check incomplete)")
         elif result["status"] == "exit_error" and name not in ("qpdf", "clamscan"):
             found.append(f"{name}: tool returned an error (check incomplete)")

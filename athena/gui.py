@@ -31,6 +31,10 @@ def summary(manifest):
         path = Path(name)
         if path.suffix != ".json" or path.parent != manifest.parent:
             continue
+        expected = meta.get("sha256", {}).get(name)
+        if expected and cases.digest_file(path) != expected:
+            lines.append("Integrity mismatch. Results withheld.")
+            continue
         data = json.loads(path.read_text(encoding="utf-8"))
         if data.get("case_id") != meta["case_id"]:
             lines.append("Case ID mismatch. Results withheld.")
@@ -38,6 +42,8 @@ def summary(manifest):
         lines.extend(["", data["file"], "", *data.get("observations", []), ""])
         for label, check in data["checks"].items():
             lines.append(f"{check['status'].upper():16} {label}")
+            if label == "content_tree":
+                lines.extend(check["output"].splitlines()[:30])
     if not meta["artifacts"]:
         lines.append("No reports generated.")
     elif len(lines) <= 3:

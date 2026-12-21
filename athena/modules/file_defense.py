@@ -1,7 +1,7 @@
 """Static triage for arbitrary files. No sample content is executed."""
 
 import argparse
-from athena import cases
+from athena import cases, inspection
 import hashlib
 import math
 import re
@@ -16,7 +16,7 @@ from .pdf_defense import Check, find_urls, make_pdf, run_check
 CHECKS = [
     Check("file", "Defense", "Identify real file type", lambda p: ["file", "--", str(p)]),
     Check("mime", "Defense", "Identify MIME type", lambda p: ["file", "--mime-type", "--", str(p)]),
-    Check("clamscan", "Defense", "Check local antivirus signatures", lambda p: ["clamscan", "--no-summary", "--", str(p)]),
+    Check("clamscan", "Defense", "Check local antivirus signatures", lambda p: ["clamscan", "--alert-exceeds-max=yes", "--no-summary", "--", str(p)]),
     Check("exiftool", "Defense", "Inspect metadata", lambda p: ["exiftool", str(p)]),
     Check("binwalk3", "Hunting", "Find embedded file signatures", lambda p: ["binwalk3", str(p)]),
     Check("entropy", "Hunting", "Measure byte randomness", None),
@@ -143,9 +143,11 @@ def main(argv=None):
         print(f"[+] {check.category}: {check.key}", flush=True)
         data["checks"][check.key] = (run_check(check.key, check.build(path), args.timeout)
                                      if check.build else internal_check(check.key, path))
+    if "archive" in data["checks"]:
+        data["checks"]["content_tree"] = inspection.inspect(path, "file")
     notes = []
     clam = data["checks"].get("clamscan", {})
-    if clam.get("exit_code") == 1:
+    if clam.get("status") == "detected":
         notes.append("ClamAV reported a detection; inspect full output")
     for key, result in data["checks"].items():
         if result["status"] not in ("ok", "detected"):

@@ -1,7 +1,7 @@
 """Static Microsoft Office document triage."""
 
 import argparse
-from athena import cases
+from athena import cases, inspection
 import re
 import sys
 import zipfile
@@ -14,7 +14,7 @@ CHECKS = [
     Check("file", "Defense", "Identify actual file type", lambda p: ["file", "--", str(p)]),
     Check("oleid", "Defense", "Detect OLE risk indicators", lambda p: ["oleid", str(p)]),
     Check("mraptor", "Defense", "Triage suspicious macros", lambda p: ["mraptor", str(p)]),
-    Check("clamscan", "Defense", "Check local antivirus signatures", lambda p: ["clamscan", "--no-summary", "--", str(p)]),
+    Check("clamscan", "Defense", "Check local antivirus signatures", lambda p: ["clamscan", "--alert-exceeds-max=yes", "--no-summary", "--", str(p)]),
     Check("olevba", "Hunting", "Inspect macro indicators", lambda p: ["olevba", "--analysis", str(p)]),
     Check("msodde", "Hunting", "Find DDE fields", lambda p: ["msodde", str(p)]),
     Check("ooxml", "Hunting", "Inspect OOXML macros, external links and embeddings", None),
@@ -53,7 +53,9 @@ def choose():
 def inspect_ooxml(path):
     if not zipfile.is_zipfile(path):
         return {"status": "not_applicable", "output": "Not an OOXML ZIP container"}
+    import xml.etree.ElementTree as ET
     findings = []
+    remaining = 8 * 1024 * 1024
     try:
         with zipfile.ZipFile(path) as archive:
             entries = archive.infolist()
@@ -65,11 +67,17 @@ def inspect_ooxml(path):
                     findings.append("Macro project: " + entry.filename)
                 if "/embeddings/" in name or name.startswith("embeddings/"):
                     findings.append("Embedded object: " + entry.filename)
-                if name.endswith(".rels") and entry.file_size <= 2 * 1024 * 1024:
+                if name.endswith(".rels"):
+                    if entry.file_size > min(remaining, 2 * 1024 * 1024):
+                        return {"status": "incomplete", "output": "Relationship XML limit exceeded"}
+                    remaining -= entry.file_size
                     content = archive.read(entry)
-                    if re.search(rb'TargetMode\s*=\s*["\']External["\']', content, re.IGNORECASE):
+                    if b"<!DOCTYPE" in content.replace(b"\x00", b"").upper():
+                        return {"status": "incomplete", "output": "DTD not accepted"}
+                    root = ET.fromstring(content)
+                    if any(node.get("TargetMode", "").casefold() == "external" for node in root.iter()):
                         findings.append("External relationship: " + entry.filename)
-    except (OSError, zipfile.BadZipFile, RuntimeError, ValueError) as exc:
+    except (OSError, zipfile.BadZipFile, RuntimeError, ValueError, ET.ParseError, LookupError) as exc:
         return {"status": "error", "output": str(exc)}
     return {"status": "ok", "output": "\n".join(findings[:200]) or "No macro projects, embeddings or external relationships found",
             "count": len(findings)}
@@ -124,12 +132,14 @@ def main(argv=None):
         print(f"[+] {check.category}: {check.key}", flush=True)
         data["checks"][check.key] = (inspect_ooxml(path) if check.key == "ooxml"
                                      else run_check(check.key, check.build(path), args.timeout))
+    if "ooxml" in data["checks"]:
+        data["checks"]["content_tree"] = inspection.inspect(path, "office")
     observations = []
     ooxml = data["checks"].get("ooxml", {})
     if ooxml.get("count", 0):
         observations.append(f"OOXML: {ooxml['count']} item(s) warrant review")
     clam = data["checks"].get("clamscan", {})
-    if clam.get("exit_code") == 1:
+    if clam.get("status") == "detected":
         observations.append("ClamAV reported a detection")
     for key, result in data["checks"].items():
         if result["status"] not in ("ok", "not_applicable"):

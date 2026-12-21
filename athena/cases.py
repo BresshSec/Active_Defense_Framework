@@ -25,7 +25,32 @@ def digest_file(path):
     return digest.hexdigest()
 
 
+def assess(data):
+    checks = data["checks"]
+    rows = [r for r in checks.values() if r["status"] != "not_applicable"]
+    done = sum(r.get("complete", r["status"] in {"ok", "review", "warning", "detected"})
+               and not r.get("truncated") for r in rows)
+    omitted = data.get("omitted", 0)
+    detected = any(r["status"] == "detected" for r in rows)
+    review = any(r["status"] in {"review", "warning"} or r.get("findings") or
+                 r.get("observations") for r in rows)
+    if "profile" not in data:
+        review |= any(not s.startswith(("No alert", "No match", "Authentication headers"))
+                      for s in data.get("observations", []))
+    total = len(rows) + omitted
+    complete = bool(total) and done == total
+    verdict = "DETECTED" if detected else "REVIEW" if review else "NO ALERT" if complete else "UNRESOLVED"
+    unit = "files" if "profile" in data else "checks"
+    line = f"{verdict} | {'COMPLETE' if complete else 'INCOMPLETE'} | {done}/{total} {unit}"
+    data["assessment"] = dict(verdict=verdict, complete=complete, completed=done, total=total,
+                              unit=unit, omitted=omitted, summary=line)
+    data["observations"] = [line] + [s for s in data.get("observations", [])
+                                      if not s.startswith("No alert") or verdict == "NO ALERT"]
+
+
 def write_results(path, data):
+    if "checks" in data:
+        assess(data)
     if os.environ.get("ATHENA_CASE_ID"):
         data["case_id"] = os.environ["ATHENA_CASE_ID"]
     path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -48,6 +73,7 @@ def save_manifest(case_id, case_dir, module, started, output_dir, result_code):
     data = {"case_id": case_id, "module": module, "started_utc": started,
             "finished_utc": datetime.now(timezone.utc).isoformat(),
             "result_code": result_code, "output_dir": str(output_dir), "artifacts": artifacts}
+    data["sha256"] = {name: digest_file(Path(name)) for name in artifacts}
     manifest = case_dir / "case.json"
     manifest.write_text(json.dumps(data, indent=2), encoding="utf-8")
     os.chmod(manifest, 0o600)

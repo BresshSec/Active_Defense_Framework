@@ -1,7 +1,7 @@
 """Inspect ZIP archives without extracting or executing members."""
 
 import argparse
-from athena import cases
+from athena import cases, inspection
 import re
 import stat
 import sys
@@ -156,6 +156,8 @@ def main(argv=None):
         parser.error("Archive exceeds 10,000 member limit")
     results, observations = analyze(entries, selected)
     digest = cases.digest_file(path)
+    if "inventory" in selected:
+        results["content_tree"] = inspection.inspect(path, "archive")
     data = {"module": "Athena Archive Defense", "file": str(path), "size_bytes": path.stat().st_size,
             "sha256": digest, "timestamp_utc": datetime.now(timezone.utc).isoformat(),
             "selected_checks": selected, "observations": observations, "checks": results}

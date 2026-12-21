@@ -1,0 +1,17 @@
+From: Accounts <accounts@example.org>
+Reply-To: Support <help@example.net>
+To: Analyst <analyst@example.com>
+Subject: Athena training - synthetic invoice
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="AthenaTrainingCase"
+
+--AthenaTrainingCase
+Content-Type: text/html; charset=utf-8
+
+<p>Training only. <a href="https://example.net/demo">https://example.org/demo</a></p>
+--AthenaTrainingCase
+Content-Type: text/plain; name="invoice.txt"
+Content-Disposition: attachment; filename="invoice.txt"
+
+Synthetic training attachment. No real invoice.
+--AthenaTrainingCase--
