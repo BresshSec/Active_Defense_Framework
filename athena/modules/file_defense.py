@@ -1,7 +1,7 @@
 """Static triage for arbitrary files. No sample content is executed."""
 
 import argparse
-from athena import cases, inspection
+from athena import engines, cases, inspection
 import hashlib
 import math
 import re
@@ -23,6 +23,8 @@ CHECKS = [
     Check("strings", "Hunting", "Extract printable strings", None),
     Check("urls", "Hunting", "Find literal URL strings", None),
     Check("archive", "Hunting", "List ZIP members without extraction", None),
+    Check("pe", "Defense", "PE headers and section permissions", None),
+    Check("visual", "Hunting", "Local image OCR and codes", None),
 ]
 
 
@@ -59,6 +61,8 @@ def choose_checks():
 
 
 def internal_check(key, path):
+    if key in ("pe", "visual"):
+        return engines.invoke(key, path)
     if key == "urls":
         return find_urls(path)
     if path.stat().st_size > 100 * 1024 * 1024:
@@ -150,7 +154,7 @@ def main(argv=None):
     if clam.get("status") == "detected":
         notes.append("ClamAV reported a detection; inspect full output")
     for key, result in data["checks"].items():
-        if result["status"] not in ("ok", "detected"):
+        if result["status"] not in ("ok", "detected", "not_applicable", "review"):
             notes.append(f"{key}: {result['status']} (check incomplete)")
     if not notes:
         notes.append("No alert from selected checks; this does not prove the file is safe")

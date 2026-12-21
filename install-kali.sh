@@ -20,6 +20,9 @@ packages=(
 echo 'Installing Athena Defense dependencies from Kali repositories...'
 sudo apt-get update
 sudo apt-get install -y "${packages[@]}"
+for optional in tesseract-ocr tesseract-ocr-ita tesseract-ocr-eng zbar-tools libemail-outlook-message-perl; do
+  sudo apt-get install -y "$optional" || echo "Optional package unavailable: $optional"
+done
 if [[ "$(dpkg --print-architecture)" == amd64 || "$(dpkg --print-architecture)" == arm64 ]]; then
   sudo apt-get install -y binwalk3 || echo 'Optional binwalk3 could not be installed; other checks remain available.'
 fi

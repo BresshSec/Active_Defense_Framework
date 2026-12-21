@@ -9,7 +9,9 @@ import tkinter as tk
 from tkinter import filedialog, ttk
 from tkinter.scrolledtext import ScrolledText
 
-from . import cases
+from . import cases, history as catalog
+import sqlite3
+from tkinter import simpledialog
 
 BG, PANEL, INK, SOFT, BLUE = "#101725", "#192438", "#ecf3ff", "#a9bdd9", "#76c6ff"
 
@@ -40,9 +42,19 @@ def summary(manifest):
             lines.append("Case ID mismatch. Results withheld.")
             continue
         lines.extend(["", data["file"], "", *data.get("observations", []), ""])
+        if "priority" in data:
+            if not data["priority"]["reasons"]:
+                lines.append("No weighted signal. Inspect coverage before deciding.")
+            for kind, value in data["indicators"][:20]:
+                lines.append(f"{kind}: {value}")
+            try:
+                for cid, count in catalog.related(manifest.parent.parent, meta["case_id"]):
+                    lines.append(f"Related: {cid} ({count} shared)")
+            except (OSError, sqlite3.Error):
+                lines.append("History unavailable")
         for label, check in data["checks"].items():
             lines.append(f"{check['status'].upper():16} {label}")
-            if label == "content_tree":
+            if label in ("content_tree", "conversion", "pe", "visual"):
                 lines.extend(check["output"].splitlines()[:30])
     if not meta["artifacts"]:
         lines.append("No reports generated.")
@@ -89,6 +101,22 @@ def launch(run_module, modules):
         for path in sorted(cases.ROOT.glob("AD-*/case.json"), reverse=True)[:50]:
             history.append(path)
             recent.insert("end", path.parent.name)
+
+    def lookup():
+        query = simpledialog.askstring("Case search", "Exact host, SHA-256 or case ID (blank for recent)", parent=root)
+        if query is None:
+            return
+        try:
+            rows = catalog.search(cases.ROOT, query)
+        except (OSError, sqlite3.Error) as exc:
+            show(str(exc))
+            return
+        history.clear()
+        recent.delete(0, "end")
+        for cid, *_ in rows:
+            history.append(cases.ROOT / cid / "case.json")
+            recent.insert("end", cid)
+        show(f"{len(rows)} indexed results. Select a case on the left.")
 
     def display(path):
         state["manifest"] = path
@@ -166,6 +194,7 @@ def launch(run_module, modules):
         tk.Label(options, text=title, bg=BG, fg=SOFT).pack(side="left")
         ttk.Combobox(options, textvariable=variable, values=values, width=12,
                      state="readonly").pack(side="left", padx=(8, 24))
+    button("Search cases", lookup).grid(row=1, column=2, sticky="e")
     target = tk.Entry(root, bg=PANEL, fg=INK, insertbackground=INK, relief="flat", width=25)
     target.grid(row=2, column=0, columnspan=2, sticky="ew", ipady=9, padx=(0, 10))
     choose = button("Browse", browse)

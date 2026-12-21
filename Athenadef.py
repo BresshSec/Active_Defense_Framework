@@ -87,9 +87,12 @@ def _run_module(name, argv, on_case):
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Athena Defense module manager")
     parser.add_argument("--inline", action="store_true", help="Stay in the current terminal")
-    parser.add_argument("module", nargs="?", choices=(*MODULES, "gui", "doctor", "cases"))
+    parser.add_argument("module", nargs="?", choices=(*MODULES, "gui", "doctor", "cases", "history"))
     parser.add_argument("module_args", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
+    if args.module == "history":
+        from athena.history import cli
+        return cli(cases.ROOT, args.module_args)
     if args.module == "gui":
         try:
             from athena.gui import launch

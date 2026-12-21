@@ -70,7 +70,7 @@ def main(argv=None):
     else:
         digest = rules_hash
         size = 0
-    data = {"module": "Athena YARA Defense", "file": str(target), "size_bytes": size,
+    data = {"directory": target.is_dir(), "module": "Athena YARA Defense", "file": str(target), "size_bytes": size,
             "sha256": digest, "timestamp_utc": datetime.now(timezone.utc).isoformat(),
             "rules": str(rules), "rules_sha256": rules_hash,
             "observations": notes, "checks": {"yara": result}}

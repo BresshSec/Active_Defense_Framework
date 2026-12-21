@@ -42,6 +42,8 @@ def route(path):
         with zipfile.ZipFile(path) as archive:
             if "[Content_Types].xml" in archive.namelist():
                 return ".docx", suffix not in OFFICE
+    if kind == "ole" and suffix == ".msg":
+        return ".msg", False
     if kind == "ole":
         return ".doc", suffix not in {".doc", ".xls", ".ppt"}
     if kind == "mz":

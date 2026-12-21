@@ -5,6 +5,9 @@ import os
 import hashlib
 import json
 import secrets
+import sqlite3
+import sys
+from . import history
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -50,6 +53,7 @@ def assess(data):
 
 def write_results(path, data):
     if "checks" in data:
+        history.enrich(data)
         assess(data)
     if os.environ.get("ATHENA_CASE_ID"):
         data["case_id"] = os.environ["ATHENA_CASE_ID"]
@@ -77,6 +81,12 @@ def save_manifest(case_id, case_dir, module, started, output_dir, result_code):
     manifest = case_dir / "case.json"
     manifest.write_text(json.dumps(data, indent=2), encoding="utf-8")
     os.chmod(manifest, 0o600)
+    if not result_code:
+        try:
+            if not history.index(manifest):
+                print("Case not indexed. Check integrity and report size.", file=sys.stderr)
+        except (sqlite3.Error, OSError, ValueError, KeyError, TypeError) as exc:
+            print(f"History unavailable: {exc}", file=sys.stderr)
     return manifest
 
 

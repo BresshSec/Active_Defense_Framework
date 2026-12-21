@@ -1,7 +1,7 @@
 """Bounded, offline triage of a directory of suspicious files."""
 
 import argparse
-from athena import cases, inspection
+from athena import engines, cases, inspection
 import hashlib
 import re
 import sys
@@ -51,10 +51,14 @@ def scan_file(path, profile, max_size):
     except (OSError, zipfile.BadZipFile, ValueError):
         suffix = path.suffix.lower()
         checks["format"] = {"status": "error", "output": "Cannot classify container"}
-    if profile == "deep" and suffix in {".eml", ".zip", ".docx", ".pdf"}:
+    if profile == "deep" and suffix in {".zip", ".docx", ".pdf"}:
         checks["content_tree"] = inspection.inspect(path, "file")
         if checks["content_tree"].get("findings"):
             notes.append("Review nested content indicators")
+    if suffix == ".exe":
+        checks["pe"] = engines.invoke("pe", path)
+    if profile == "deep" and suffix in {".pdf", ".jpg", ".jpeg", ".png"}:
+        checks["visual"] = engines.invoke("pdf" if suffix == ".pdf" else "visual", path)
     if suffix == ".pdf":
         if type_result["status"] == "ok" and "PDF document" not in type_result["output"]:
             notes.append("PDF extension does not match detected file type")
@@ -68,11 +72,14 @@ def scan_file(path, profile, max_size):
         if profile == "deep":
             checks["qpdf"] = run_check("qpdf", ["qpdf", "--check", str(path)], 30)
             checks["pdf-parser"] = run_check("pdf-parser", ["pdf-parser", "-a", str(path)], 45)
-    elif suffix == ".eml":
+    elif suffix in {".eml", ".msg"}:
         try:
-            message = BytesParser(policy=policy.default).parsebytes(path.read_bytes())
+            raw = path.read_bytes()
             chosen = ["headers", "attachments"] + (["authentication", "links"] if profile == "deep" else [])
-            findings, extra = email_defense.analyze(message, chosen)
+            if profile == "deep" or suffix == ".msg":
+                findings, extra = email_defense.analyze_path(path, chosen, raw)
+            else:
+                findings, extra = email_defense.analyze(BytesParser(policy=policy.default).parsebytes(raw), chosen)
             checks.update(findings)
             notes.extend(note for note in extra if not note.startswith("No alert") and not note.startswith("Authentication headers"))
         except (OSError, ValueError) as exc:

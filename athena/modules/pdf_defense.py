@@ -2,7 +2,7 @@
 """Athena PDF Defense: interactive, local PDF triage for Kali Linux."""
 
 import argparse
-from athena import cases
+from athena import engines, cases
 import hashlib
 import os
 import re
@@ -46,6 +46,7 @@ CHECKS = [
     Check("exiftool", "Hunting", "Inspect document metadata", lambda p: ["exiftool", str(p)]),
     Check("pdfimages", "Hunting", "List embedded page images", lambda p: ["pdfimages", "-list", str(p)]),
     Check("urls", "Hunting", "Find URL strings without visiting", None),
+    Check("visual", "Hunting", "OCR and codes on first five pages", None),
 ]
 
 
@@ -193,6 +194,8 @@ def observations(results):
             found.append(f"{name}: tool returned an error (check incomplete)")
     if clam.get("exit_code") not in (None, 0, 1):
         found.append("ClamAV returned an error; its scan is inconclusive")
+    if results.get("visual", {}).get("findings"):
+        found.append("Barcode content recovered. Review offline.")
     if not found:
         found.append("No alert from selected checks; this does not prove the file is safe")
     return found
@@ -214,7 +217,7 @@ def make_pdf(path, data):
     doc = SimpleDocTemplate(str(path), pagesize=A4, leftMargin=42, rightMargin=42,
                             topMargin=42, bottomMargin=42)
     story = [Paragraph(escape(data.get("module", "Athena PDF Defense")), styles["AthenaTitle"]),
-             Paragraph("a pdf active defense framework made by Bressh", styles["Normal"]),
+             Paragraph("Athena Defense | Local static analysis", styles["Normal"]),
              Spacer(1, 16)]
     for label, value in (("File", data["file"]), ("SHA-256", data["sha256"]),
                          ("Size", str(data["size_bytes"]) + " bytes"),
@@ -318,7 +321,8 @@ def main(argv=None):
             "selected_checks": [c.key for c in chosen], "checks": {}}
     for check in chosen:
         print(f"[+] {check.category}: {check.key}", flush=True)
-        data["checks"][check.key] = (find_urls(pdf) if check.key == "urls"
+        data["checks"][check.key] = (engines.invoke("pdf", pdf) if check.key == "visual"
+                                     else find_urls(pdf) if check.key == "urls"
                                      else run_check(check.key, check.build(pdf), args.timeout))
     data["observations"] = observations(data["checks"])
     base = "athena-" + digest.hexdigest()[:12]

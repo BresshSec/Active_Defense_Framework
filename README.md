@@ -1,5 +1,37 @@
 # Athena Defense
 
+## Core 2.1 / 2.2 preview
+
+Update the feature branch with `git pull --ff-only` and rerun `bash install-kali.sh` on Kali.
+Optional engines use Tesseract (Italian and English), ZBar, Poppler and msgconvert.
+Use an isolated, unprivileged VM. Verify that optional packages installed before the demo.
+
+- Email accepts EML and MSG. MSG conversion uses a temporary EML, retaining the original
+  hash. Conversion may omit MAPI properties. Confirm findings against the original.
+- File checks `pe` and `visual` cover PE header/section inspection and PNG/JPEG OCR with
+  barcode recognition. PE entropy samples the first 64 KiB per section. Trailing bytes
+  can include signatures. No trust verification or program execution is performed.
+- PDF check `visual` renders up to five pages at 1800 pixels on the longest edge.
+  Longer documents are marked incomplete. OCR and barcodes can be missed.
+  Recognized text and codes are included in local evidence. No links are opened.
+- Batch Deep applies visual checks to recognized PDF and named JPEG/PNG inputs.
+  Embedded objects receive the existing lightweight tree inspection, not all engines.
+- GUI Search cases and `Athenadef history` list up to 100 indexed cases. Try
+  `Athenadef history example.org`, an exact SHA-256 or case ID. Run
+  `Athenadef history --reindex` while idle to clear and rebuild the derived index from
+  intact, successful cases with matching manifest hashes and JSON up to 64 MiB.
+  Cases predating manifest hashes need manual review. The index is a snapshot.
+  Rebuild after removing or modifying cases. Custom outputs must remain available.
+- SQLite at ~/AthenaDefense/cases/index.sqlite3 stores case metadata, SHA-256 and
+  normalized URL hosts from selected checks. Treat this unencrypted database as sensitive.
+  Shared indicators are investigative leads, including benign shared infrastructure.
+
+Triage priority is experimental, not calibrated or a probability. Each category counts
+once per report (including Batch), capped at 100. Scanner alert 90, YARA 25, link host
+mismatch 25, PE anomaly 20, executable 15, reply mismatch 10, macro 10, literal PDF
+marker 10, barcode 5. Zero means no weighted evidence. Always inspect coverage.
+The CLI and GUI still work without indexing if SQLite cannot write.
+
 ## Offline evidence and coverage
 
 Each new report starts with a verdict and a separate completion count. COMPLETE refers

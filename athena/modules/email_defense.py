@@ -1,7 +1,8 @@
-"""Offline EML triage. No attachments are extracted or opened."""
+"""Offline EML/MSG triage. No attachments are extracted or opened."""
 
 import argparse
-from athena import cases, inspection
+import tempfile
+from athena import engines, cases, inspection
 import hashlib
 import re
 import sys
@@ -63,6 +64,7 @@ def analyze(message, selected):
         sender = getaddresses(message.get_all("From", []))
         reply = getaddresses(message.get_all("Reply-To", []))
         if sender and reply and sender[0][1].lower() != reply[0][1].lower():
+            results["headers"]["reply_mismatch"] = True
             observations.append("From and Reply-To addresses differ; verify the sender independently")
     if "authentication" in selected:
         names = ("Authentication-Results", "Received-SPF", "DKIM-Signature", "ARC-Authentication-Results")
@@ -116,15 +118,34 @@ def analyze(message, selected):
     return results, observations
 
 
+def analyze_path(path, selected, raw):
+    with tempfile.TemporaryDirectory() as tmp:
+        source = path
+        conversion = None
+        if path.suffix.lower() == ".msg":
+            source = Path(tmp) / "converted.eml"
+            conversion = engines.invoke("msg", path, source)
+        if conversion and conversion["status"] != "ok":
+            results, observations = {}, ["MSG conversion failed. Message not inspected."]
+        else:
+            message = BytesParser(policy=policy.default).parsebytes(source.read_bytes() if conversion else raw)
+            results, observations = analyze(message, selected)
+            if "attachments" in selected:
+                results["content_tree"] = inspection.inspect(source, "email")
+        if conversion:
+            results["conversion"] = conversion
+    return results, observations
+
+
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Offline EML analysis")
+    parser = argparse.ArgumentParser(description="Offline EML/MSG analysis")
     parser.add_argument("eml", nargs="?", type=Path)
     parser.add_argument("-o", "--output-dir", type=Path, default=Path("athena-report"))
     parser.add_argument("--checks", help="Comma-separated keys, or all/defense/hunting")
     args = parser.parse_args(argv)
     if args.eml is None:
         try:
-            raw = input("EML path (or Q to quit): ").strip()
+            raw = input("EML/MSG path (or Q to quit): ").strip()
         except (EOFError, KeyboardInterrupt):
             return 130
         if raw.lower() == "q":
@@ -133,9 +154,9 @@ def main(argv=None):
     else:
         path = args.eml.expanduser().resolve()
     if not path.is_file():
-        parser.error("EML file not found")
+        parser.error("EML/MSG file not found")
     if path.stat().st_size > MAX_SIZE:
-        parser.error("EML exceeds 50 MB limit")
+        parser.error("EML/MSG exceeds 50 MB limit")
     if args.checks:
         values = [v.strip().lower() for v in args.checks.split(",")]
         if values == ["all"]:
@@ -155,10 +176,7 @@ def main(argv=None):
     if not selected:
         return 0
     raw = path.read_bytes()
-    message = BytesParser(policy=policy.default).parsebytes(raw)
-    results, observations = analyze(message, selected)
-    if "attachments" in selected:
-        results["content_tree"] = inspection.inspect(path, "email")
+    results, observations = analyze_path(path, selected, raw)
     data = {"module": "Athena Email Defense", "file": str(path), "size_bytes": len(raw),
             "sha256": hashlib.sha256(raw).hexdigest(),
             "timestamp_utc": datetime.now(timezone.utc).isoformat(),
