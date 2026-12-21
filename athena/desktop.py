@@ -1,6 +1,11 @@
-"""Athena Defense 2.3 desktop console."""
+"""Athena Defense 2.4 desktop console."""
 from pathlib import Path
 import sqlite3
+import tempfile
+from . import demo as training
+from .visuals import icon, Badge, Graphic
+from PySide6.QtCore import QSize
+from PySide6.QtWidgets import QTreeWidget, QTreeWidgetItem
 
 from PySide6.QtCore import Qt, QThread, QUrl, QPropertyAnimation, QEasingCurve
 from PySide6.QtGui import QDesktopServices, QColor
@@ -80,21 +85,32 @@ def table(columns, stretch=0):
     obj.setShowGrid(False)
     obj.verticalHeader().hide()
     obj.verticalHeader().setDefaultSectionSize(37)
+    obj.badge = Badge(obj)
+    obj.setItemDelegate(obj.badge)
     header = obj.horizontalHeader()
+    header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+    header.setSortIndicator(-1,Qt.SortOrder.AscendingOrder)
     header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
     header.setSectionResizeMode(stretch,QHeaderView.ResizeMode.Stretch)
     return obj
 
 
+class NumericCell(QTableWidgetItem):
+    def __lt__(self,other):
+        return int(self.text().split("/")[0]) < int(other.text().split("/")[0])
+
+
 def fill(obj, rows):
+    obj.setSortingEnabled(False)
     obj.setRowCount(0)
     obj.setRowCount(len(rows))
     for i, values in enumerate(rows):
         for j, value in enumerate(values):
-            cell = QTableWidgetItem(str(value))
+            cell = (NumericCell if isinstance(value,int) or str(value).endswith("/100") and str(value)[:-4].isdigit() else QTableWidgetItem)(str(value))
             if str(value) in COLORS:
                 cell.setForeground(QColor(COLORS[str(value)]))
             obj.setItem(i,j,cell)
+    obj.setSortingEnabled(True)
 
 
 class Scan(QThread):
@@ -119,14 +135,18 @@ class Console(QMainWindow):
     pages = ("Dashboard", "New analysis", "Cases", "Investigation", "IOC explorer", "System health")
     columns = ("Case ID","Module","Verdict","Priority","Coverage","Status")
 
-    def __init__(self, runner, modules, root=None):
+    def __init__(self, runner, modules, root=None, demo=False):
         super().__init__()
+        if demo and (root is None or root == cases.ROOT):
+            raise ValueError("Dedicated demo directory required")
+        self.demo = demo
         self.root = root or cases.ROOT
+        self.setWindowIcon(icon(6))
         self.runner, self.job, self.cid = runner, None, None
-        self.setWindowTitle("Athena Defense  /  Security operations")
-        self.setAcceptDrops(True)
+        self.setWindowTitle("Athena Defense 2.4  /  "+("DEMO — synthetic data" if demo else "Security operations"))
+        self.setAcceptDrops(not demo)
         self.resize(1190,760)
-        self.setMinimumSize(940,620)
+        self.setMinimumSize(930,620)
         self.setStyleSheet(STYLE)
         shell = QWidget()
         self.setCentralWidget(shell)
@@ -134,26 +154,37 @@ class Console(QMainWindow):
         grid.setContentsMargins(0,0,0,0)
         rail = QWidget()
         rail.setObjectName("rail")
-        rail.setFixedWidth(190)
+        rail.setFixedWidth(205)
         grid.addWidget(rail)
         nav = QVBoxLayout(rail)
         nav.setContentsMargins(16,28,16,20)
-        nav.addWidget(label("ATHENA","brand"))
-        nav.addWidget(label("Defense   /   2.3"))
-        nav.addSpacing(32)
+        mark = label("")
+        mark.setPixmap(icon(6).pixmap(26,26))
+        row(nav,mark,label("ATHENA","brand"),None)
+        nav.addWidget(label("Defense   /   2.4"))
+        nav.addSpacing(12)
         self.buttons = []
         for i, name in enumerate(self.pages):
+            if i in (0,2,5):
+                nav.addSpacing(8)
+                nav.addWidget(label({0:"OVERVIEW",2:"ANALYSIS",5:"SYSTEM"}[i]))
             btn = button(name, lambda i=i: self.go(i), "nav")
+            btn.setIcon(icon(i))
+            btn.setIconSize(QSize(18,18))
             btn.setCheckable(True)
             nav.addWidget(btn)
             self.buttons.append(btn)
         nav.addStretch()
-        nav.addWidget(label("LOCAL WORKSPACE"))
-        nav.addWidget(label("Static analysis"))
+        nav.addWidget(label("DEMO" if demo else "LOCAL WORKSPACE"))
+        nav.addWidget(label("Synthetic data" if demo else "Static analysis"))
         main = QVBoxLayout()
         main.setContentsMargins(22,22,28,18)
         main.setSpacing(15)
         grid.addLayout(main,1)
+        if demo:
+            banner = label("DEMO   /   Synthetic data only    •    Changes discarded on exit")
+            banner.setStyleSheet("background:#49381e;color:#ffd98e;padding:6px;border-radius:6px")
+            main.addWidget(banner)
         self.title = label("","heading")
         row(main,self.title,None,button("Refresh",self.reload_page),button("+  New analysis",lambda:self.go(1),"primary"))
         self.stack = QStackedWidget()
@@ -165,7 +196,7 @@ class Console(QMainWindow):
         self.fade.setStartValue(.65)
         self.fade.setEndValue(1.0)
         self.fade.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self.status = label("Ready")
+        self.status = label("Demo ready" if demo else "Ready")
         self.progress = QProgressBar()
         self.progress.setFixedHeight(5)
         self.progress.setRange(0,0)
@@ -217,8 +248,11 @@ class Console(QMainWindow):
             self.metrics.append(number)
             box.addWidget(number)
             cards.addWidget(card,1)
-        layout.addWidget(label("Analysis volume by module","caption"))
-        self.bars = row(layout)
+        self.trend,self.ring = Graphic("trend"),Graphic("verdict")
+        self.ring.setMinimumWidth(300)
+        charts = row(layout)
+        charts.addWidget(self.trend,3)
+        charts.addWidget(self.ring,2)
         layout.addWidget(label("Recent investigations","caption"))
         self.recent = table(self.columns)
         self.recent.cellDoubleClicked.connect(lambda i,j:self.open_case(self.recent.item(i,0).text()))
@@ -229,7 +263,14 @@ class Console(QMainWindow):
         layout = self.page()
         self.module, self.profile = QComboBox(),QComboBox()
         self.module.addItems(list(modules))
-        self.module.setCurrentText("file")
+        self.module.setCurrentText("email" if self.demo else "file")
+        if self.demo:
+            row(layout,label("Synthetic scenario"),self.module,None)
+            layout.addWidget(label("Select a module to simulate an investigation. No real files are read.","caption"))
+            layout.addStretch()
+            self.start = button("Simulate analysis",self.scan,"primary")
+            layout.addWidget(self.start)
+            return
         self.profile.addItems(["quick","deep"])
         self.recursive = QCheckBox("Recursive")
         row(layout,label("Module"),self.module,None,label("Batch profile"),self.profile,self.recursive)
@@ -265,12 +306,21 @@ class Console(QMainWindow):
     def build_detail(self):
         layout = self.page()
         self.case_title = label("Select a case from the dashboard.","caption")
-        layout.addWidget(self.case_title)
+        self.score = Graphic("score")
+        row(layout,self.score,self.case_title,None,label("Priority / 100"))
         self.tabs = QTabWidget()
         self.details = []
         for name in ("Overview","Evidence","Timeline"):
-            text = QPlainTextEdit()
-            text.setReadOnly(True)
+            if name == "Evidence":
+                text = QTreeWidget()
+                text.setHeaderLabels(["Check / output","Status"])
+                text.setWordWrap(True)
+                text.header().setStretchLastSection(False)
+                text.header().setSectionResizeMode(0,QHeaderView.ResizeMode.Stretch)
+                text.header().setSectionResizeMode(1,QHeaderView.ResizeMode.ResizeToContents)
+            else:
+                text = QPlainTextEdit()
+                text.setReadOnly(True)
             self.tabs.addTab(text,name)
             self.details.append(text)
         self.note = QPlainTextEdit()
@@ -294,6 +344,7 @@ class Console(QMainWindow):
         self.cid = None
         self.dirty = False
         self.case_title.setText("Select a case from the dashboard.")
+        self.score.bind([])
         for view in self.details:
             view.clear()
         self.note.clear()
@@ -326,22 +377,9 @@ class Console(QMainWindow):
                 metrics, counts = model.dashboard(self.root)
                 for obj, value in zip(self.metrics,metrics):
                     obj.setText(str(value))
-                while self.bars.count():
-                    self.bars.takeAt(0).widget().deleteLater()
-                if not counts:
-                    self.bars.addWidget(label("No indexed cases yet. Start an analysis or run Athenadef history --reindex."))
-                for name, count in counts:
-                    card = QWidget()
-                    box = QVBoxLayout(card)
-                    box.setContentsMargins(0,4,8,10)
-                    box.addWidget(label(f"{name.upper()}   {count}"))
-                    bar = QProgressBar()
-                    bar.setTextVisible(False)
-                    bar.setFixedHeight(8)
-                    bar.setRange(0,counts[0][1])
-                    bar.setValue(count)
-                    box.addWidget(bar)
-                    self.bars.addWidget(card,1)
+                trend,verdicts = model.trends(self.root)
+                self.trend.bind(trend)
+                self.ring.bind(verdicts)
                 self.populate(self.recent,model.records(self.root,limit=12))
             elif index == 2:
                 status = self.filter.currentText() if self.filter.currentIndex() else ""
@@ -349,7 +387,11 @@ class Console(QMainWindow):
             elif index == 4:
                 fill(self.iocs,model.indicators(self.root,self.host.text()))
             elif index == 5:
-                rows, msg = doctor.inspect()
+                if self.demo:
+                    rows = [(n,"available") for n in doctor.CORE]
+                    msg = "Simulated health data only"
+                else:
+                    rows, msg = doctor.inspect()
                 self.signatures.setText("ClamAV  /  "+msg)
                 fill(self.tools,rows)
         except (sqlite3.Error,OSError,ValueError) as exc:
@@ -380,10 +422,14 @@ class Console(QMainWindow):
             summary.extend(["","Observed indicators"])
             summary.extend(f"{k}    {v}" for k,v in data.get("indicators",[])[:200])
             self.details[0].setPlainText("\n".join(summary))
-            blocks = []
-            for name, check in list(data["checks"].items())[:100]:
-                blocks.append(f"{name}   /   {check['status']}\n{check['output'][:5000]}")
-            self.details[1].setPlainText("Preview: first 100 checks, 5000 characters each.\n\n"+"\n\n".join(blocks))
+            self.score.bind([("Priority",data["priority"]["score"])] if "priority" in data else [])
+            for name,check in list(data["checks"].items())[:100]:
+                parent = QTreeWidgetItem(self.details[1],[name,check["status"]])
+                output = check["output"]
+                QTreeWidgetItem(parent,[output[:5000]+(" …" if len(output)>5000 else ""),""])
+                parent.setExpanded(check["status"] in ("review","detected","incomplete"))
+            if len(data["checks"])>100:
+                QTreeWidgetItem(self.details[1],["First 100 checks shown. See report for remaining checks."])
             self.details[2].setPlainText("UTC\n\nStarted     "+meta["started_utc"]+
                 "\nFinished    "+meta["finished_utc"]+"\nLast review "+(updated or "Pending"))
             self.case_title.setText(cid+"    /    "+meta["module"].upper()+"    /    Local hashes verified")
@@ -427,11 +473,15 @@ class Console(QMainWindow):
                 self.module.setCurrentText(model.suggest(Path(path)))
 
     def dragEnterEvent(self,event):
+        if self.demo:
+            return
         urls = event.mimeData().urls()
         if len(urls)==1 and urls[0].isLocalFile():
             event.acceptProposedAction()
 
     def dropEvent(self,event):
+        if self.demo:
+            return
         urls = event.mimeData().urls()
         if len(urls)==1 and urls[0].isLocalFile():
             path = Path(urls[0].toLocalFile())
@@ -444,6 +494,15 @@ class Console(QMainWindow):
         if self.job is not None:
             return
         name = self.module.currentText()
+        if self.demo:
+            paths = []
+            try:
+                training.simulate(self.root,name,paths.append)
+            except (OSError,ValueError,sqlite3.Error) as exc:
+                self.status.setText(str(exc))
+                return
+            self.open_case(paths[0].parent.name)
+            return
         try:
             args = model.arguments(name,self.source.text(),self.profile.currentText(),self.recursive.isChecked())
         except (ValueError,OSError) as exc:
@@ -475,9 +534,16 @@ class Console(QMainWindow):
             event.accept()
 
 
-def launch(run_module, modules):
+def launch(run_module, modules, demo=False):
     app = QApplication.instance() or QApplication(["Athena Defense"])
     app.setStyle("Fusion")
+    if demo:
+        with tempfile.TemporaryDirectory(prefix="athena-training-") as tmp:
+            root = Path(tmp)/"cases"
+            training.seed(root)
+            window = Console(None,modules,root,demo=True)
+            window.showMaximized()
+            return app.exec()
     window = Console(run_module,modules)
-    window.show()
+    window.showMaximized()
     return app.exec()

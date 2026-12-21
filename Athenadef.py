@@ -94,17 +94,17 @@ def main(argv=None):
         from athena.history import cli
         return cli(cases.ROOT, args.module_args)
     if args.module == "gui":
-        if args.module_args not in ([], ["--classic"], ["--qt"]):
-            parser.error("Use gui [--classic | --qt]")
+        if args.module_args not in ([], ["--classic"], ["--qt"], ["--demo"]):
+            parser.error("Use gui [--classic | --qt | --demo]")
         if args.module_args != ["--classic"]:
             try:
                 from athena.desktop import launch
             except ImportError as exc:
-                if args.module_args == ["--qt"]:
+                if args.module_args in (["--qt"], ["--demo"]):
                     parser.error(f"Install python3-pyside6.qtwidgets ({exc})")
                 print(f"Qt unavailable ({exc}). Opening classic desktop.", file=sys.stderr)
             else:
-                return launch(run_module, tuple(MODULES))
+                return launch(run_module, tuple(MODULES), demo=args.module_args == ["--demo"])
         try:
             from athena.gui import launch
         except ImportError as exc:

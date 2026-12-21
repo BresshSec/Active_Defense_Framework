@@ -107,3 +107,13 @@ def suggest(path):
     if ext in {".doc", ".docm", ".docx", ".xls", ".xlsm", ".xlsx", ".ppt", ".pptm", ".pptx", ".rtf"}:
         return "office"
     return {".eml":"email", ".msg":"email", ".zip":"archive", ".pdf":"pdf"}.get(ext,"file")
+
+def trends(root, today=None):
+    from datetime import timedelta
+    today = today or datetime.now(timezone.utc).date()
+    days = [today - timedelta(days=i) for i in reversed(range(14))]
+    with history.database(root) as db:
+        volume = dict(db.execute("""SELECT substr(id,4,8),count(*) FROM cases
+            WHERE id>=? GROUP BY 1""", ("AD-"+days[0].strftime("%Y%m%d"),)))
+        verdicts = db.execute("SELECT verdict,count(*) FROM cases GROUP BY verdict ORDER BY 2 DESC,1").fetchall()
+    return [(day.strftime("%d/%m"),volume.get(day.strftime("%Y%m%d"),0)) for day in days], verdicts

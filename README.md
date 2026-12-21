@@ -1,6 +1,20 @@
 # Athena Defense
 
-## Desktop 2.3 preview
+## Desktop 2.4 preview
+
+Launch the maximized Qt console with `Athenadef gui --qt`. Use `Athenadef gui --demo`
+to present synthetic data. Demo mode requires Qt and never falls back to the real workspace.
+It creates 43 fictional cases in a fresh temporary directory. Scans are simulated,
+drop and browse are disabled, health information is illustrative and PDFs are unavailable.
+Notes and simulated cases disappear on normal exit. Do not enter real information.
+
+Presentation: show the 14-day UTC volume and all-time verdict ring, open IOC explorer,
+double-click billing.example.org, then inspect one of the linked cases. Expand evidence,
+add a note and save the review. New analysis simulates a case for the selected module.
+Click column headers to sort the visible result set. The priority ring is heuristic.
+Local mode uses the existing index. Incomplete cases can overlap with detections.
+
+## Desktop setup
 
 On Kali, run `bash install-kali.sh` after updating. For an existing 2.2 installation,
 `sudo apt install python3-pyside6.qtwidgets` is sufficient. Launch `Athenadef gui`.
@@ -8,7 +22,7 @@ Use `Athenadef gui --qt` to require PySide6 or `Athenadef gui --classic` for Tk.
 A missing Qt import automatically selects Tk. A graphical session is required.
 
 - Dashboard counts successfully indexed cases. Open work includes all cases except Closed.
-  Detections and incomplete coverage can overlap. Bars are relative to the busiest module.
+  Detections and incomplete coverage can overlap. Volume uses UTC dates encoded in the case IDs.
 - Drop one local file or folder, check the suggested module and press Run analysis.
   Choose the module manually to override. Dropping does not start a scan.
 - Double-click a case to review local evidence. The console checks file hashes against the
