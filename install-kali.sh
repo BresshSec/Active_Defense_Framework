@@ -47,6 +47,9 @@ for command in python3 file pdfinfo pdfid qpdf clamscan pdftotext pdf-parser pdf
 done
 
 echo
-echo 'Installed. Run: Athenadef gui (or Athenadef gui --classic)'
+if python3 -c 'from PySide6.QtWidgets import QApplication' 2>/dev/null; then
+  echo 'Qt desktop available. Run: Athenadef gui --qt'
+else
+  echo 'Qt unavailable. Check python3-pyside6.qtwidgets or run: Athenadef gui --classic'
+fi
 echo 'ClamAV requires current signatures; check freshclam/service status before relying on its result.'
-
