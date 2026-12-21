@@ -65,9 +65,13 @@ def seed(root):
             sample = SAMPLES[i%len(SAMPLES)]
             manifest = create(root,sample,stamp)
             if i>=6 and i%4:
-                console_data.review(root,manifest.parent.name,("Closed","Synthetic review completed"))
+                console_data.review(root,manifest.parent.name,("Closed","Synthetic review completed"),actor="Demo")
             elif sample[2]=="DETECTED":
-                console_data.review(root,manifest.parent.name,("Investigating","Training exercise"))
+                console_data.review(root,manifest.parent.name,("Investigating","Training exercise"),actor="Demo")
+            if not console_data.assignment(root,manifest.parent.name):
+                cid = manifest.parent.name
+                state,note,_ = console_data.review(root,cid)
+                console_data.review(root,cid,(state,note),owner=("A. Rossi","M. Bianchi","L. Verdi","")[i%4],actor="Demo")
             i += 1
 
 

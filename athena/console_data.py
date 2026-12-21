@@ -1,5 +1,6 @@
 """Read the local evidence index; keep analyst decisions separate from evidence."""
 from datetime import datetime, timezone
+import getpass
 import hashlib
 import json
 from pathlib import Path
@@ -11,6 +12,12 @@ STATES = ("Open", "Investigating", "Closed")
 
 
 def prepare(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS assignments(
+        id TEXT PRIMARY KEY, owner TEXT NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS events(
+        seq INTEGER PRIMARY KEY, id TEXT NOT NULL, stamp TEXT, actor TEXT,
+        state TEXT, owner TEXT, note_changed INTEGER)""")
+    db.execute("CREATE INDEX IF NOT EXISTS case_events ON events(id,seq)")
     db.execute("""CREATE TABLE IF NOT EXISTS reviews(
         id TEXT PRIMARY KEY, state TEXT NOT NULL, note TEXT NOT NULL, updated TEXT NOT NULL)""")
 
@@ -25,36 +32,67 @@ def dashboard(root):
         return metrics, counts
 
 
-def records(root, query="", state="", limit=200):
+def records(root, query="", state="", limit=200, scope=0, month=""):
     query = query.strip().lower()
     with history.database(root) as db:
         prepare(db)
-        return db.execute("""SELECT id,module,verdict,score,complete,coalesce(state,'Open')
-            FROM cases LEFT JOIN reviews USING(id)
+        return db.execute("""SELECT id,module,verdict,score,complete,coalesce(state,'Open'),
+            coalesce(filename,''),coalesce(owner,'')
+            FROM cases LEFT JOIN reviews USING(id) LEFT JOIN subjects USING(id)
+            LEFT JOIN assignments USING(id)
             WHERE (?='' OR coalesce(state,'Open')=?)
+            AND (?='' OR substr(id,4,6)=?)
+            AND CASE ? WHEN 1 THEN verdict='DETECTED' WHEN 2 THEN complete=0
+                WHEN 3 THEN coalesce(state,'Open')!='Closed' ELSE 1 END
             AND (?='' OR instr(lower(id),?) OR lower(module)=? OR lower(verdict)=?
+            OR instr(lower(filename),?) OR instr(lower(owner),?)
             OR id IN (SELECT id FROM iocs WHERE value=?))
-            ORDER BY id DESC LIMIT ?""", (state,state,query,query,query,query,query,limit)).fetchall()
+            ORDER BY id DESC LIMIT ?""", (state,state,month,month,scope,*([query]*7),limit)).fetchall()
 
 
-def indicators(root, query=""):
+def indicators(root, query="", limit=300):
     with history.database(root) as db:
         return db.execute("""SELECT kind,value,count(*) FROM iocs WHERE instr(value,?)
-            GROUP BY kind,value ORDER BY count(*) DESC,value LIMIT 300""",
-            (query.strip().lower(),)).fetchall()
+            GROUP BY kind,value ORDER BY count(*) DESC,value LIMIT ?""",
+            (query.strip().lower(),limit)).fetchall()
 
 
-def review(root, cid, change=None):
+def assignment(root,cid):
+    with history.database(root) as db:
+        prepare(db)
+        return (db.execute("SELECT owner FROM assignments WHERE id=?",(cid,)).fetchone() or ("",))[0]
+
+
+def timeline(root,cid):
+    with history.database(root) as db:
+        prepare(db)
+        return db.execute("""SELECT stamp,actor,state,owner,note_changed FROM events
+            WHERE id=? ORDER BY seq DESC LIMIT 100""",(cid,)).fetchall()
+
+
+def review(root, cid, change=None, owner=None, expected=None, actor=None):
     with history.database(root) as db:
         prepare(db)
         if change is not None:
+            db.execute("BEGIN IMMEDIATE")
+            old = db.execute("SELECT note,updated FROM reviews WHERE id=?", (cid,)).fetchone() or ("","")
+            if expected is not None and old[1]!=expected:
+                raise ValueError("Review changed in another window. Copy your notes and refresh.")
+            if owner is None:
+                owner = (db.execute("SELECT owner FROM assignments WHERE id=?", (cid,)).fetchone() or ("",))[0]
+            owner = owner.strip()
+            if len(owner)>64 or (owner and not owner.isprintable()):
+                raise ValueError("Invalid analyst name")
             state, note = change
             if state not in STATES or len(note) > 4000:
                 raise ValueError("Invalid status or note longer than 4000 characters")
             if not db.execute("SELECT 1 FROM cases WHERE id=?", (cid,)).fetchone():
                 raise ValueError("Case is not indexed")
-            db.execute("INSERT OR REPLACE INTO reviews VALUES(?,?,?,?)",
-                       (cid,state,note,datetime.now(timezone.utc).isoformat(timespec="seconds")))
+            stamp = datetime.now(timezone.utc).isoformat(timespec="microseconds")
+            db.execute("INSERT OR REPLACE INTO reviews VALUES(?,?,?,?)",(cid,state,note,stamp))
+            db.execute("INSERT OR REPLACE INTO assignments VALUES(?,?)",(cid,owner))
+            db.execute("INSERT INTO events(id,stamp,actor,state,owner,note_changed) VALUES(?,?,?,?,?,?)",
+                       (cid,stamp,actor or getpass.getuser(),state,owner,int(old[0]!=note)))
         return db.execute("SELECT state,note,updated FROM reviews WHERE id=?", (cid,)).fetchone() or ("Open","","")
 
 

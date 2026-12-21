@@ -1,6 +1,8 @@
-"""Athena Defense 2.4 desktop console."""
+"""Athena Defense 2.5 desktop console."""
 from pathlib import Path
 import sqlite3
+from datetime import datetime, timezone
+from . import exports
 import tempfile
 from . import demo as training
 from .visuals import icon, Badge, Graphic
@@ -133,7 +135,7 @@ class Scan(QThread):
 
 class Console(QMainWindow):
     pages = ("Dashboard", "New analysis", "Cases", "Investigation", "IOC explorer", "System health")
-    columns = ("Case ID","Module","Verdict","Priority","Coverage","Status")
+    columns = ("Case ID","File","UTC","Analyst","Module","Verdict","Priority","Coverage","Status")
 
     def __init__(self, runner, modules, root=None, demo=False):
         super().__init__()
@@ -143,7 +145,7 @@ class Console(QMainWindow):
         self.root = root or cases.ROOT
         self.setWindowIcon(icon(6))
         self.runner, self.job, self.cid = runner, None, None
-        self.setWindowTitle("Athena Defense 2.4  /  "+("DEMO — synthetic data" if demo else "Security operations"))
+        self.setWindowTitle("Athena Defense 2.5  /  "+("DEMO — synthetic data" if demo else "Security operations"))
         self.setAcceptDrops(not demo)
         self.resize(1190,760)
         self.setMinimumSize(930,620)
@@ -161,7 +163,7 @@ class Console(QMainWindow):
         mark = label("")
         mark.setPixmap(icon(6).pixmap(26,26))
         row(nav,mark,label("ATHENA","brand"),None)
-        nav.addWidget(label("Defense   /   2.4"))
+        nav.addWidget(label("Defense   /   2.5"))
         nav.addSpacing(12)
         self.buttons = []
         for i, name in enumerate(self.pages):
@@ -211,7 +213,7 @@ class Console(QMainWindow):
         self.host = QLineEdit()
         self.host.setPlaceholderText("Filter observed hosts or SHA-256")
         self.host.returnPressed.connect(self.refresh)
-        row(layout,self.host,button("Filter",self.refresh))
+        row(layout,self.host,button("Filter",self.refresh),button("CSV",lambda:self.export("csv")),button("JSON",lambda:self.export("json")))
         layout.addWidget(label("Double-click an indicator to see its cases. Shared values may be benign."))
         self.iocs = table(("Kind","Indicator","Cases"),1)
         self.iocs.cellDoubleClicked.connect(lambda i,j:self.find(self.iocs.item(i,1).text()))
@@ -238,8 +240,14 @@ class Console(QMainWindow):
         self.metrics = []
         for title, color in zip(("Indexed cases","Detections","Incomplete","Open work"),
                                 ("#89d9ff","#ff8294","#f4c77c","#70dbbd")):
-            card = QWidget()
+            card = QPushButton()
             card.setObjectName("panel")
+            card.setMinimumHeight(94)
+            card.setCursor(Qt.CursorShape.PointingHandCursor)
+            card.setAccessibleName(title)
+            card.setStyleSheet("QPushButton:hover {border:1px solid #74cfff}")
+            card.setToolTip("Filter cases: "+title)
+            card.clicked.connect(lambda checked=False,i=len(self.metrics):self.find("",i))
             box = QVBoxLayout(card)
             box.setContentsMargins(16,12,16,12)
             box.addWidget(label(title))
@@ -253,8 +261,20 @@ class Console(QMainWindow):
         charts = row(layout)
         charts.addWidget(self.trend,3)
         charts.addWidget(self.ring,2)
-        layout.addWidget(label("Recent investigations","caption"))
-        self.recent = table(self.columns)
+        self.top = table(("Frequent indicators","Cases"))
+        self.top.setFixedHeight(172)
+        self.top.setMinimumWidth(210)
+        self.top.verticalHeader().setMinimumSectionSize(24)
+        self.top.verticalHeader().setDefaultSectionSize(25)
+        self.top.cellDoubleClicked.connect(lambda i,j:self.find(self.top.item(i,0).text()))
+        charts.addWidget(self.top,2)
+        self.month = QComboBox()
+        now = datetime.now(timezone.utc)
+        for offset in range(24):
+            year,m = divmod(now.year*12+now.month-1-offset,12)
+            self.month.addItem(f"{year}-{m+1:02}")
+        row(layout,label("Recent investigations","caption"),None,self.month,button("Monthly PDF",lambda:self.export("pdf")))
+        self.recent = table(self.columns,1)
         self.recent.cellDoubleClicked.connect(lambda i,j:self.open_case(self.recent.item(i,0).text()))
         layout.addWidget(self.recent,1)
         layout.addWidget(label("Double-click a row to inspect evidence. Priority is a heuristic, not a probability."))
@@ -297,8 +317,12 @@ class Console(QMainWindow):
         self.filter = QComboBox()
         self.filter.addItems(["All statuses",*model.STATES])
         self.filter.currentIndexChanged.connect(lambda _:self.refresh())
-        row(layout,self.query,self.filter,button("Search",self.refresh))
-        self.listing = table(self.columns)
+        self.scope = QComboBox()
+        self.scope.addItems(["All cases","Detections","Incomplete","Open work"])
+        self.scope.currentIndexChanged.connect(lambda _:self.refresh())
+        self.query.setPlaceholderText("ID, file, analyst, module, verdict, host or SHA-256")
+        row(layout,self.query,self.scope,self.filter,button("Search",self.refresh))
+        self.listing = table(self.columns,1)
         self.listing.cellDoubleClicked.connect(lambda i,j:self.open_case(self.listing.item(i,0).text()))
         layout.addWidget(self.listing)
         layout.addWidget(label("Latest 200 matches. Double-click to investigate."))
@@ -334,7 +358,11 @@ class Console(QMainWindow):
         self.dirty = False
         self.save_btn = button("Save review",self.save,"primary")
         self.pdf_btn = button("Open PDF",self.pdf)
-        row(layout,self.state,self.save_btn,None,self.pdf_btn)
+        self.owner = QLineEdit()
+        self.owner.setPlaceholderText("Assigned analyst")
+        self.owner.setMaxLength(64)
+        self.owner.textChanged.connect(self.mark_dirty)
+        row(layout,self.state,self.owner,self.save_btn,None,self.pdf_btn)
         self.reset_detail()
 
     def mark_dirty(self,*args):
@@ -348,7 +376,8 @@ class Console(QMainWindow):
         for view in self.details:
             view.clear()
         self.note.clear()
-        for obj in (self.note,self.state,self.save_btn,self.pdf_btn):
+        self.owner.clear()
+        for obj in (self.note,self.state,self.owner,self.save_btn,self.pdf_btn):
             obj.setEnabled(False)
 
     def confirm(self):
@@ -380,10 +409,11 @@ class Console(QMainWindow):
                 trend,verdicts = model.trends(self.root)
                 self.trend.bind(trend)
                 self.ring.bind(verdicts)
+                fill(self.top,[(value,n) for _,value,n in model.indicators(self.root,limit=5)])
                 self.populate(self.recent,model.records(self.root,limit=12))
             elif index == 2:
                 status = self.filter.currentText() if self.filter.currentIndex() else ""
-                self.populate(self.listing,model.records(self.root,self.query.text(),status))
+                self.populate(self.listing,model.records(self.root,self.query.text(),status,scope=self.scope.currentIndex()))
             elif index == 4:
                 fill(self.iocs,model.indicators(self.root,self.host.text()))
             elif index == 5:
@@ -398,10 +428,39 @@ class Console(QMainWindow):
             self.status.setText(str(exc))
 
     def populate(self,widget,items):
-        fill(widget,[(cid,name.upper(),verdict,str(score)+"/100","Complete" if done else "Incomplete",state)
-                     for cid,name,verdict,score,done,state in items])
+        fill(widget,[(cid,filename or "—",f"{cid[3:7]}-{cid[7:9]}-{cid[9:11]} {cid[12:14]}:{cid[14:16]}",
+                      owner or "—",name.upper(),verdict,str(score)+"/100","Complete" if done else "Incomplete",state)
+                     for cid,name,verdict,score,done,state,filename,owner in items])
+        widget.horizontalHeader().setMinimumSectionSize(88)
+        widget.horizontalHeader().setSectionResizeMode(1,QHeaderView.ResizeMode.Stretch)
+        widget.horizontalHeader().setSectionResizeMode(7,QHeaderView.ResizeMode.Fixed)
+        widget.setColumnWidth(7,116)
+        widget.horizontalHeader().setSectionResizeMode(8,QHeaderView.ResizeMode.Fixed)
+        widget.setColumnWidth(8,130)
+        for i in range(widget.rowCount()):
+            for j in (0,1,3):
+                cell = widget.item(i,j)
+                cell.setToolTip(cell.text().replace("&","&amp;").replace("<","&lt;"))
 
-    def find(self,value):
+    def export(self,fmt):
+        try:
+            month = self.month.currentText().replace("-","")
+            title = "monthly-"+month if fmt=="pdf" else "indicators"
+            filename = ("demo-" if self.demo else "athena-")+title+"."+fmt
+            selected,_ = QFileDialog.getSaveFileName(self,"Export locally",filename,fmt.upper()+" (*."+fmt+")")
+            if not selected:
+                return
+            path = Path(selected)
+            if path.suffix.lower()!="."+fmt or path.resolve().is_relative_to(self.root.resolve()):
+                raise ValueError("Use the requested extension outside the case store")
+            data = exports.report(self.root,month,self.demo) if fmt=="pdf" else exports.iocs(self.root,self.host.text(),fmt,self.demo)
+            exports.save(path,data)
+            self.status.setText("Exported "+path.name)
+        except (OSError,ValueError,sqlite3.Error,ImportError) as exc:
+            self.status.setText(str(exc))
+
+    def find(self,value,scope=0):
+        self.scope.setCurrentIndex(scope)
         self.query.setText(value)
         self.filter.setCurrentIndex(0)
         self.go(2)
@@ -414,6 +473,8 @@ class Console(QMainWindow):
         try:
             meta,data,pdf = model.evidence(self.root,cid)
             state,note,updated = model.review(self.root,cid)
+            self.expected = updated
+            self.owner.setText(model.assignment(self.root,cid))
             links = history.related(self.root,cid)
             summary = [data["file"],"",*data["observations"],"","Related cases"]
             summary.extend(f"{other}    {n} shared" for other,n in links)
@@ -432,12 +493,14 @@ class Console(QMainWindow):
                 QTreeWidgetItem(self.details[1],["First 100 checks shown. See report for remaining checks."])
             self.details[2].setPlainText("UTC\n\nStarted     "+meta["started_utc"]+
                 "\nFinished    "+meta["finished_utc"]+"\nLast review "+(updated or "Pending"))
+            for stamp,actor,state_at,owner,changed in model.timeline(self.root,cid):
+                self.details[2].appendPlainText(f"{stamp}  {actor}  /  {state_at}  /  {owner or 'Unassigned'}"+("  /  Note changed" if changed else ""))
             self.case_title.setText(cid+"    /    "+meta["module"].upper()+"    /    Local hashes verified")
             self.tabs.setCurrentIndex(0)
             self.state.setCurrentText(state)
             self.note.setPlainText(note)
             self.cid = cid
-            for obj in (self.note,self.state,self.save_btn):
+            for obj in (self.note,self.state,self.owner,self.save_btn):
                 obj.setEnabled(True)
             self.pdf_btn.setEnabled(bool(pdf))
         except (OSError,ValueError,TypeError,KeyError,AttributeError,sqlite3.Error) as exc:
@@ -447,7 +510,8 @@ class Console(QMainWindow):
 
     def save(self):
         try:
-            model.review(self.root,self.cid,(self.state.currentText(),self.note.toPlainText()))
+            model.review(self.root,self.cid,(self.state.currentText(),self.note.toPlainText()),
+                         owner=self.owner.text(),expected=self.expected,actor="Demo" if self.demo else None)
             self.dirty = False
             self.open_case(self.cid)
             self.status.setText("Review saved locally")

@@ -61,6 +61,14 @@ def icon(index):
 class Badge(QStyledItemDelegate):
     def paint(self,p,opt,index):
         value = str(index.data())
+        if value.endswith("/100") and value[:-4].isdigit():
+            super().paint(p,opt,index)
+            score = int(value[:-4])
+            strip = opt.rect.adjusted(6,opt.rect.height()-6,-6,-3)
+            p.fillRect(strip,QColor("#35465d"))
+            strip.setWidth(int(strip.width()*min(score,100)/100))
+            p.fillRect(strip,QColor(RED if score>=70 else AMBER if score>=25 else BLUE))
+            return
         if value not in COLORS:
             return super().paint(p,opt,index)
         p.save()
@@ -136,9 +144,13 @@ class Graphic(QWidget):
                 curve.moveTo(x,y)
             if i in (0,4,9,13):
                 p.drawText(QRectF(x-24,142,48,20),CENTER,day)
-        area = QPainterPath(curve)
+        area = QPainterPath()
+        area.moveTo(points[0])
+        for pt in points[1:]:
+            area.lineTo(pt)
         area.lineTo(w-18,133)
         area.lineTo(35,133)
+        area.closeSubpath()
         grad = QLinearGradient(0,43,0,133)
         grad.setColorAt(0,QColor(70,170,255,110))
         grad.setColorAt(1,QColor(70,170,255,4))

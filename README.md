@@ -1,6 +1,28 @@
 # Athena Defense
 
-## Desktop 2.4 preview
+## Desktop 2.5 / team workflow preview
+
+Launch with `Athenadef gui --demo` for synthetic data or `Athenadef gui --qt` for local work.
+Use the four dashboard cards to filter cases. Double-click one of the five top indicators
+to inspect correlations. The filename column shows the basename for newly indexed cases.
+Older rows can be repopulated with `Athenadef history --reindex` while the GUI is closed.
+Back up the index first. Reindexing skips unreadable or unverifiable reports.
+
+Investigation stores a free-text analyst, status and latest note in local SQLite.
+The timeline shows up to 100 recent saves with the OS login, UTC, assignment, status
+and a note-change flag. It does not keep earlier note contents. A stale save is rejected:
+copy unsaved edits before refreshing. Review metadata survives reindexing.
+The local log can be modified by users with database access. It is not a tamper-proof
+audit trail. There is no central identity, role enforcement or multi-host synchronization.
+Keep the database on a local disk and restrict the workspace to authorized users.
+
+Monthly PDF summarizes cases created in the selected UTC month, using current assignments
+and status. Counts can overlap. No per-case filenames, analyst names or notes are exported.
+IOC Explorer exports every match to the current text filter (including beyond 300 displayed
+rows). CSV and JSON contain hosts, file hashes, counts and source labels. Treat these
+exports as sensitive. Demo exports persist after exit and are marked DEMO.
+
+## Desktop 2.4 features
 
 Launch the maximized Qt console with `Athenadef gui --qt`. Use `Athenadef gui --demo`
 to present synthetic data. Demo mode requires Qt and never falls back to the real workspace.
@@ -32,7 +54,7 @@ A missing Qt import automatically selects Tk. A graphical session is required.
   Double-click an indicator to find cases. Notes and status are kept locally in the
   reviews table in index.sqlite3. Reindexing evidence retains notes, including notes
   for cases no longer present. Back up the database separately. Notes are not encrypted
-  and only the latest revision is kept. Avoid copying sensitive content into notes.
+  and only the latest note text is kept. Avoid copying sensitive content into notes.
 - Health lists binaries and local ClamAV database timestamps, not a functional engine test.
 
 Demo: scan examples/triage-demo.eml twice, open IOC explorer, double-click example.org,

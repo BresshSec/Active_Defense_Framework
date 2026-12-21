@@ -78,6 +78,7 @@ def database(root):
         db.execute("CREATE TABLE IF NOT EXISTS cases(id TEXT PRIMARY KEY, module TEXT, verdict TEXT, score INTEGER, complete INTEGER)")
         db.execute("CREATE TABLE IF NOT EXISTS iocs(id TEXT, kind TEXT, value TEXT, PRIMARY KEY(id,kind,value))")
         db.execute("CREATE INDEX IF NOT EXISTS lookup ON iocs(value,id)")
+        db.execute("CREATE TABLE IF NOT EXISTS subjects(id TEXT PRIMARY KEY, filename TEXT)")
         yield db
 
 
@@ -107,6 +108,8 @@ def index(manifest):
             db.execute("INSERT OR REPLACE INTO cases VALUES(?,?,?,?,?)",
                        (cid, meta["module"], assessment.get("verdict", "UNKNOWN"),
                         data["priority"]["score"], assessment.get("complete", False)))
+            filename = str(data.get("file","")).replace(chr(92),"/").split("/")[-1][:255]
+            db.execute("INSERT OR REPLACE INTO subjects VALUES(?,?)",(cid,filename))
             db.execute("DELETE FROM iocs WHERE id=?", (cid,))
             db.executemany("INSERT INTO iocs VALUES(?,?,?)",
                            ((cid, kind, value) for kind, value in data["indicators"]))
@@ -135,6 +138,7 @@ def cli(root, argv):
         with database(root) as db:
             db.execute("DELETE FROM iocs")
             db.execute("DELETE FROM cases")
+            db.execute("DELETE FROM subjects")
         for manifest in root.glob("AD-*/case.json"):
             try:
                 if index(manifest):
